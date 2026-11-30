@@ -691,7 +691,7 @@ export interface paths {
         /**
          * List beneficiaries
          * @description Returns {% concept slug="beneficiaries" %}the beneficiary accounts saved{% /concept %} under the authenticated account,
-         *     unpaginated. The list gathers the three types the API recognises: CLABE,
+         *     paginated server-side (`page`/`per_page`, capped at 100), with `meta.pagination` carrying the total. The list gathers the three types the API recognises: CLABE,
          *     card, and phone (DiMo).
          *
          *     The `with_archived` parameter governs archived-account visibility and
@@ -1320,6 +1320,9 @@ export interface paths {
          *
          *     The signing `secret` is not exposed here: it appears only once, in the
          *     `POST /v1/webhooks` response when the endpoint is created.
+         *
+         *     It takes `page` and `per_page` (server-side pagination; `per_page` caps
+         *     at 100) and `q` (search by the endpoint's URL or description).
          *
          *     {% callout type="info" %}
          *     **Testing the endpoint and the connection:**\
@@ -2239,6 +2242,14 @@ export interface paths {
          *     `current_period_end` except on an annual plan, where quota resets every
          *     month and `resets_at` marks the end of the current month. Available
          *     plans are returned by [`GET /v1/plans`](/en/v1/plans/list-plans).
+         *
+         *     Checkout Session verification (R-U1): with `?session_id=cs_…`,
+         *     `meta.checkout_session` tells whether the mirror already reflects
+         *     THIS purchase (`verified: true` only when the attempt belongs to this
+         *     account and is `completed` via webhook, and the active subscription
+         *     is from Stripe, current, and on the same plan). Without verification
+         *     there is no payment confirmation: the success page (`/billing/success`)
+         *     shows an error instead of a generic «Payment received».
          */
         get: operations["billingGetSubscription"];
         put?: never;
@@ -3075,6 +3086,29 @@ export interface components {
              *     ]
              */
             _warnings?: ("subscription_unavailable" | "permissions_unavailable" | "notifications_unread_count_unavailable" | "notifications_push_unavailable" | "notifications_telegram_unavailable" | "legal_accepted_unavailable")[];
+        };
+        /** @description Page-number pagination: which page is being seen, how many items each carries, how many there are in total, and how many pages that adds up to. */
+        PagePagination: {
+            /**
+             * @description Returned page, starting at `1`.
+             * @example 1
+             */
+            page?: number;
+            /**
+             * @description Number of records returned per page.
+             * @example 50
+             */
+            per_page?: number;
+            /**
+             * @description Number of records matching the filters.
+             * @example 128
+             */
+            total?: number;
+            /**
+             * @description Number of available pages for the current `per_page`.
+             * @example 3
+             */
+            total_pages?: number;
         };
         /** @description Validation retry policy: activation, limit, interval, and eligible outcomes. */
         RetryPolicy: {
@@ -3976,6 +4010,11 @@ export interface components {
                  */
                 banxico_status?: "pending" | "valid" | "not_found" | "cep_unavailable" | "invalid" | "returned" | "error";
                 /**
+                 * @description Code of the failure that closed the validation (`captcha`, `rate_limit_exhausted`, `preflight_failed`, …). `null` when the validation did not close in error or no cause was recorded. The list uses it to tell a temporary failure apart from a client error: captcha and rate-limit stay as "Temporary failure"; any other code renders as "Needs correction".
+                 * @example preflight_failed
+                 */
+                error_code?: string | null;
+                /**
                  * @description Validation mode — `direct`: Manual entry of the fields; `ocr`: Reading of the receipt image.
                  * @enum {string}
                  */
@@ -4638,13 +4677,14 @@ export interface components {
                 created_at: string;
             };
         };
-        /** @description Response for `GET /v1/beneficiaries`: the authenticated user’s beneficiary accounts, as a flat array with no pagination. The `?with_archived` parameter decides which ones are included. */
+        /** @description Response for `GET /v1/beneficiaries`: the authenticated user’s beneficiary accounts, as one page (`page`/`per_page`, capped at 100) with `meta.pagination`. The `?q`, `?banks`, `?date`, and `?with_archived` parameters decide which ones are included. */
         ListBeneficiariesResponse: components["schemas"]["SuccessEnvelope"] & {
-            /** @description Response metadata and active-plan allowance. */
+            /** @description Response metadata, active-plan allowance, and pagination. */
             meta?: {
                 plan_cap?: components["schemas"]["BeneficiaryCapacity"];
+                pagination?: components["schemas"]["PagePagination"];
             };
-            /** @description Flat list of the user's beneficiaries. */
+            /** @description Page of the user's beneficiaries. */
             data: components["schemas"]["Beneficiary"][];
         };
         /** @description Body for `POST /v1/beneficiaries`. Accepts two shapes: a flat object with attributes at the root, or the JSON:API envelope `{ data: { attributes: {...} } }`. The server tries `data.attributes` first and falls back to the root object. The account type (`clabe`, `card`, `phone`) is auto-detected by digit length: 18 = CLABE, 16 = card, 10 = phone (DiMo). When the detected type is `phone`, `bank_code` is **mandatory**; for CLABE and card the caller-supplied `bank_code` is ignored and derived from the CLABE prefix or BIN. */
@@ -7040,6 +7080,30 @@ export interface components {
                  */
                 has_subscription?: boolean;
                 quota?: components["schemas"]["BillingSubscriptionQuotaMeta"];
+                /** @description Checkout Session verification (R-U1). Only present when the request carries `?session_id=`. `verified` is `true` only when the attempt belongs to this account and is `completed` via webhook, and the active subscription is from Stripe, current, and on the same plan as the attempt. */
+                checkout_session?: {
+                    /**
+                     * @description The verified session, as received in the request.
+                     * @example cs_test_a1B2c3D4e5F6g7H8i9J0kL
+                     */
+                    session_id?: string;
+                    /**
+                     * @description Payment attempt state: `completed` (payment confirmed by webhook), `open` (not yet confirmed), `expired` (session expired unpaid), `unknown` (the session is not this account's or does not exist), `invalid` (not a Checkout Session format).
+                     * @example completed
+                     * @enum {string}
+                     */
+                    status?: "completed" | "open" | "expired" | "unknown" | "invalid";
+                    /**
+                     * @description Plan of the payment attempt (`null` when the attempt did not store one; verification then only requires source and state).
+                     * @example personal
+                     */
+                    plan_slug?: string | null;
+                    /**
+                     * @description `true` only when the active subscription already reflects THIS purchase.
+                     * @example true
+                     */
+                    verified?: boolean;
+                };
             };
         };
         /**
@@ -10193,6 +10257,31 @@ export interface operations {
         parameters: {
             query?: {
                 /**
+                 * @description Page requested, starting at 1.
+                 * @example 1
+                 */
+                page?: number;
+                /**
+                 * @description How many beneficiaries each page carries (capped at 100).
+                 * @example 50
+                 */
+                per_page?: number;
+                /**
+                 * @description Searches the alias, the bank name, or the account number (with or without separators). Case-insensitive; `%` and `_` are matched literally.
+                 * @example Proveedor ABC
+                 */
+                q?: string;
+                /**
+                 * @description Bank keys (SPEI/Banxico), comma-separated; only beneficiaries of those banks are returned. Unsupported keys are ignored.
+                 * @example 40012,40002
+                 */
+                banks?: string;
+                /**
+                 * @description Creation day (`YYYY-MM-DD`). An impossible date is ignored.
+                 * @example 2026-04-01
+                 */
+                date?: string;
+                /**
                  * @description Archived filter: empty or omitted = all; `0` = active only; `1` = archived only.
                  * @example 0
                  */
@@ -10204,7 +10293,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Complete list of the user's beneficiary accounts per the filter. */
+            /** @description Page of the user's beneficiary accounts per the filters, with `meta.pagination`. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -10215,6 +10304,15 @@ export interface operations {
             };
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
+            /** @description A filter arrived with an unsupported type (code `invalid_filter`): `q`, `banks`, or `date` sent as a list (for example, `q[]=`). */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             429: components["responses"]["RateLimited"];
         };
     };
@@ -11455,7 +11553,23 @@ export interface operations {
     };
     listWebhooks: {
         parameters: {
-            query?: never;
+            query?: {
+                /**
+                 * @description Page requested, starting at 1.
+                 * @example 1
+                 */
+                page?: number;
+                /**
+                 * @description How many endpoints each page carries.
+                 * @example 50
+                 */
+                per_page?: number;
+                /**
+                 * @description Searches the endpoint's URL and description. Case-insensitive; `%` and `_` are matched literally. Anything past 100 characters is cut.
+                 * @example webhook.example.com
+                 */
+                q?: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -11470,6 +11584,18 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["SuccessEnvelope"] & {
                         data?: components["schemas"]["WebhookEndpoint"][];
+                        meta?: {
+                            pagination?: {
+                                /** @example 1 */
+                                page?: number;
+                                /** @example 50 */
+                                per_page?: number;
+                                /** @example 3 */
+                                total?: number;
+                                /** @example 1 */
+                                total_pages?: number;
+                            };
+                        };
                     };
                 };
             };
@@ -13515,7 +13641,13 @@ export interface operations {
     };
     billingGetSubscription: {
         parameters: {
-            query?: never;
+            query?: {
+                /**
+                 * @description Stripe Checkout Session (`cs_live_…` or `cs_test_…`) whose purchase should be verified against the mirror. It only adds `meta.checkout_session`; without it the response is unchanged.
+                 * @example cs_test_a1B2c3D4e5F6g7H8i9J0kL
+                 */
+                session_id?: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;
