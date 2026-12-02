@@ -766,6 +766,11 @@ export interface paths {
          *     account, active or archived, it responds with HTTP status `422`, with
          *     `beneficiary_already_registered` in the body, and the beneficiary does
          *     not change.
+         *
+         *     Changing the account to a card whose BIN is not in the directory,
+         *     carries no code, or carries one that is no longer current responds
+         *     with HTTP status `422`, with `bank_not_in_spei_catalog` in the body:
+         *     the resolved bank must be a SPEI participant.
          */
         put: operations["updateBeneficiary"];
         post?: never;
@@ -2793,6 +2798,11 @@ export interface components {
                  * @example a1b2c3d4e5f66f5e4d3c2b1a
                  */
                 request_id?: string;
+                /**
+                 * @description Remaining attempts to verify the code. Only present on the `400` with `otp_invalid_code`: the `detail` carries the same count in prose; this field is its machine-readable value.
+                 * @example 3
+                 */
+                n?: number;
                 datetime?: components["schemas"]["DatetimeMeta"];
                 field_names_notice?: components["schemas"]["FieldNamesNotice"];
                 quota?: components["schemas"]["QuotaSnapshot"];
@@ -2802,6 +2812,21 @@ export interface components {
                  * @example 74fa884a-2bdb-4d9d-b36f-3a2def754984
                  */
                 validation_id?: string;
+                /**
+                 * @description ID of the open import job. Only present on the `422` with `import_already_in_flight` from `POST /v1/validations/imports`: the account already has a job in progress and this is its id; the app uses it to take the user to confirm or cancel it.
+                 * @example 42
+                 */
+                open_import_id?: string;
+                /**
+                 * @description `true` when the account is still on the unclaimed guest plan and the exhausted quota is the trial one. Only present on the `429` with `quota_exceeded` from `POST /v1/validate` and `POST /v1/validate-ocr`: waiting for the next period is not enough, the free plan must be claimed.
+                 * @example true
+                 */
+                plan_unclaimed?: boolean;
+                /**
+                 * @description Account plan slug. Only present alongside `plan_unclaimed` on the `429` with `quota_exceeded` from `POST /v1/validate` and `POST /v1/validate-ocr`.
+                 * @example guest
+                 */
+                plan_slug?: string;
             };
         };
         /** @description Error body of a response asking to wait before retrying (429 and 503): the standard error wrapper plus `meta.retry_after`, the seconds to wait, with the same value as the `Retry-After` header. Single place where `retry_after` is declared: routes do not copy it. */
@@ -2830,6 +2855,11 @@ export interface components {
                  * @example a1b2c3d4e5f66f5e4d3c2b1a
                  */
                 request_id?: string;
+                /**
+                 * @description Remaining attempts to verify the code. Only present on the `400` with `otp_invalid_code`: the `detail` carries the same count in prose; this field is its machine-readable value.
+                 * @example 3
+                 */
+                n?: number;
             };
         };
         /** @description Standard successful response wrapper. The response payload is in `data`; request metadata is in `meta`; pagination or related links are in `links` when applicable. */
@@ -3137,7 +3167,7 @@ export interface components {
              */
             outcomes?: ("not_found" | "cep_unavailable" | "error")[];
         };
-        /** @description Body for `POST /v1/validate` for a manual SPEI validation; requires `tracking_key` or `numeric_reference`, and exactly one of the two ways to give the account: `beneficiary_account` or `candidate_accounts`. `send_date` is conditionally optional: when missing or unusable, the service tries candidate dates (date retries, RN-VALID-013). */
+        /** @description Body for `POST /v1/validate` for a manual SPEI validation; requires `tracking_key` or `numeric_reference`, and exactly one of the two ways to give the account: `beneficiary_account` or `candidate_accounts`. `send_date` is conditionally optional: when missing or unusable, the service tries candidate dates (date retries, RN-VALID-013). Accepts the JSON:API envelope `{ data: { attributes: {...} } }` or a flat object. */
         ValidationRequest: ({
             /**
              * Format: date
@@ -3869,7 +3899,7 @@ export interface components {
                 playground?: boolean;
             };
         };
-        /** @description Body for `POST /v1/validate-ocr` with the receipt in `image` or `image_url`; requires at least one of the two fields. `beneficiary_account` and `candidate_accounts` cannot be sent together. */
+        /** @description Body for `POST /v1/validate-ocr` with the receipt in `image` or `image_url`; requires at least one of the two fields. `beneficiary_account` and `candidate_accounts` cannot be sent together. Accepts the JSON:API envelope `{ data: { attributes: {...} } }` or a flat object. */
         OcrValidationRequest: {
             /**
              * Format: byte
@@ -4206,7 +4236,7 @@ export interface components {
              */
             proxy_pool_member?: string | null;
         };
-        /** @description Body of `PUT /v1/validations/{id}/retry-policy`. */
+        /** @description Body of `PUT /v1/validations/{id}/retry-policy`. Accepts the JSON:API envelope `{ data: { attributes: {...} } }` or a flat object. */
         UpdateValidationRetryPolicyRequest: {
             /** @description Policy that defines when and how many times the validation is reprocessed after an eligible result (`not_found`, `cep_unavailable` or `error`). */
             retry_policy: components["schemas"]["RetryPolicy"];
@@ -4649,12 +4679,12 @@ export interface components {
                  */
                 account_type: "clabe" | "card" | "phone";
                 /**
-                 * @description SPEI code (5 digits) of the resolved bank. It is the empty string (`""`) when the account has no known bank: a card whose BIN is not in the directory. In that case `bank_name` carries a placeholder text in the language of the request.
+                 * @description SPEI code (5 digits) of the resolved bank. New signups always carry a current participant: a card with an unknown BIN, no code, or an orphaned code is not registered (422 `bank_not_in_spei_catalog`). The empty string (`""`) remains only on legacy rows that already had it; in that case `bank_name` carries a placeholder text in the language of the request.
                  * @example 40012
                  */
                 bank_code: string;
                 /**
-                 * @description Official name of the bank, resolved from its `bank_code`. With an empty `bank_code` it is a placeholder text ("Unrecognized BIN (411111)"), translated into the language of the request.
+                 * @description Official name of the bank, resolved from its `bank_code`. With an empty `bank_code` (legacy rows only) it is a placeholder text ("Unrecognized BIN (411111)"), translated into the language of the request.
                  * @example BBVA MEXICO
                  */
                 bank_name: string;
@@ -7912,6 +7942,8 @@ export interface components {
     parameters: {
         /** @description Optional client-generated key (Stripe-style) that guarantees the request is processed **exactly once** within a 24-hour TTL. The scope is `(user_id, endpoint, key)`. Retries with the same key and the same body return the byte-for-byte cached response with the `Idempotent-Replayed: true` header, without consuming rate-limit quota, without re-firing webhooks, and without creating a new `validations` row. Same key with a different body → 422 `idempotency_key_reused`. Same key with an in-flight request → 409 `idempotency_key_in_progress`. `5xx`, `429`, `408`, `401` and `403` responses are not cached (retries with the same key are processed for real); the other `4xx` responses (`400`, `404`, `409`, `422`) are cached and replayed. Format: 1–255 characters, alphanumeric + `_` + `-`. */
         IdempotencyKeyHeader: string;
+        /** @description Read-only pass to view a validation detail as its owner sees it, issued from the administration panel. The API answers what it would answer to the owner, only on reads (`GET`/`HEAD`) of the detail routes; any write is rejected with `403` `view_as_read_only`. A pass from another session or an expired one responds `401` (`view_as_invalid`, `view_as_expired`); without the permission it responds `403` (`view_as_forbidden`); a route outside the list responds `403` (`view_as_route_not_allowed`). */
+        ViewAsHeader: string;
         /** @description When `1`/`true`/`yes`, the validation is queued and the server responds 202 immediately with a `validation_id`; the client polls `GET /v1/validations/{id}` until the terminal state. Without the flag or with `0`, the response is synchronous and returns the final result in the same POST. */
         AsyncQueryParam: "0" | "1" | "true" | "false" | "yes";
         /** @description Validation UUID. */
@@ -7940,7 +7972,10 @@ export interface operations {
     myProfile: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Read-only pass to view a validation detail as its owner sees it, issued from the administration panel. The API answers what it would answer to the owner, only on reads (`GET`/`HEAD`) of the detail routes; any write is rejected with `403` `view_as_read_only`. A pass from another session or an expired one responds `401` (`view_as_invalid`, `view_as_expired`); without the permission it responds `403` (`view_as_forbidden`); a route outside the list responds `403` (`view_as_route_not_allowed`). */
+                "X-View-As"?: components["parameters"]["ViewAsHeader"];
+            };
             path?: never;
             cookie?: never;
         };
@@ -8040,7 +8075,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Rate limit exceeded (`rate_limit_exceeded`: wait a few seconds) or plan quota used up (`quota_exceeded`: wait for the next period or change plans). */
+            /** @description Rate limit exceeded (`rate_limit_exceeded`: wait a few seconds) or plan quota used up (`quota_exceeded`: wait for the next period or change plans). When the account is still on the unclaimed guest plan, the response carries `plan_unclaimed: true` and `plan_slug` in `meta`. */
             429: {
                 headers: {
                     /** @description Seconds to wait before retrying. Matches the endpoint's rate-limit window (typically 60s for list endpoints, 1-5s for in-flight idempotent operations). */
@@ -8061,6 +8096,16 @@ export interface operations {
                              * @example 45
                              */
                             retry_after?: number;
+                            /**
+                             * @description `true` when the account is still on the unclaimed guest plan and the exhausted quota is the trial one. Only present on the `429` with `quota_exceeded`.
+                             * @example true
+                             */
+                            plan_unclaimed?: boolean;
+                            /**
+                             * @description Account plan slug. Only present alongside `plan_unclaimed` on the `429` with `quota_exceeded`.
+                             * @example guest
+                             */
+                            plan_slug?: string;
                         };
                     };
                 };
@@ -8174,7 +8219,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Rate limit exceeded (`rate_limit_exceeded`: wait a few seconds) or plan quota used up (`quota_exceeded`: wait for the next period or change plans). */
+            /** @description Rate limit exceeded (`rate_limit_exceeded`: wait a few seconds) or plan quota used up (`quota_exceeded`: wait for the next period or change plans). When the account is still on the unclaimed guest plan, the response carries `plan_unclaimed: true` and `plan_slug` in `meta`. */
             429: {
                 headers: {
                     /** @description Seconds to wait before retrying. Matches the endpoint's rate-limit window (typically 60s for list endpoints, 1-5s for in-flight idempotent operations). */
@@ -8195,6 +8240,16 @@ export interface operations {
                              * @example 45
                              */
                             retry_after?: number;
+                            /**
+                             * @description `true` when the account is still on the unclaimed guest plan and the exhausted quota is the trial one. Only present on the `429` with `quota_exceeded`.
+                             * @example true
+                             */
+                            plan_unclaimed?: boolean;
+                            /**
+                             * @description Account plan slug. Only present alongside `plan_unclaimed` on the `429` with `quota_exceeded`.
+                             * @example guest
+                             */
+                            plan_slug?: string;
                         };
                     };
                 };
@@ -8567,6 +8622,8 @@ export interface operations {
             header?: {
                 /** @description **ETag** received in a previous response, sent as is (weak `W/"…"` on a validation, strong on the public catalogs). If the resource has not changed, the server responds `304 Not Modified` (no body) and avoids sending the data again. */
                 "If-None-Match"?: components["parameters"]["IfNoneMatchHeader"];
+                /** @description Read-only pass to view a validation detail as its owner sees it, issued from the administration panel. The API answers what it would answer to the owner, only on reads (`GET`/`HEAD`) of the detail routes; any write is rejected with `403` `view_as_read_only`. A pass from another session or an expired one responds `401` (`view_as_invalid`, `view_as_expired`); without the permission it responds `403` (`view_as_forbidden`); a route outside the list responds `403` (`view_as_route_not_allowed`). */
+                "X-View-As"?: components["parameters"]["ViewAsHeader"];
             };
             path: {
                 /** @description Validation UUID. */
@@ -8780,7 +8837,10 @@ export interface operations {
                  */
                 format?: "xml" | "pdf";
             };
-            header?: never;
+            header?: {
+                /** @description Read-only pass to view a validation detail as its owner sees it, issued from the administration panel. The API answers what it would answer to the owner, only on reads (`GET`/`HEAD`) of the detail routes; any write is rejected with `403` `view_as_read_only`. A pass from another session or an expired one responds `401` (`view_as_invalid`, `view_as_expired`); without the permission it responds `403` (`view_as_forbidden`); a route outside the list responds `403` (`view_as_route_not_allowed`). */
+                "X-View-As"?: components["parameters"]["ViewAsHeader"];
+            };
             path: {
                 /** @description Validation UUID. */
                 id: components["parameters"]["ValidationId"];
@@ -9101,7 +9161,10 @@ export interface operations {
     getValidationImage: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Read-only pass to view a validation detail as its owner sees it, issued from the administration panel. The API answers what it would answer to the owner, only on reads (`GET`/`HEAD`) of the detail routes; any write is rejected with `403` `view_as_read_only`. A pass from another session or an expired one responds `401` (`view_as_invalid`, `view_as_expired`); without the permission it responds `403` (`view_as_forbidden`); a route outside the list responds `403` (`view_as_route_not_allowed`). */
+                "X-View-As"?: components["parameters"]["ViewAsHeader"];
+            };
             path: {
                 /** @description Validation UUID. */
                 id: components["parameters"]["ValidationId"];
@@ -9218,7 +9281,10 @@ export interface operations {
     listValidationRetryAttempts: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Read-only pass to view a validation detail as its owner sees it, issued from the administration panel. The API answers what it would answer to the owner, only on reads (`GET`/`HEAD`) of the detail routes; any write is rejected with `403` `view_as_read_only`. A pass from another session or an expired one responds `401` (`view_as_invalid`, `view_as_expired`); without the permission it responds `403` (`view_as_forbidden`); a route outside the list responds `403` (`view_as_route_not_allowed`). */
+                "X-View-As"?: components["parameters"]["ViewAsHeader"];
+            };
             path: {
                 /** @description Validation UUID. */
                 id: components["parameters"]["ValidationId"];
@@ -10382,7 +10448,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             413: components["responses"]["PayloadTooLarge"];
-            /** @description The account failed validation, or the request hit a cap. The possible codes are `account_number_required`, `account_number_invalid_type`, `label_invalid_type`, `invalid_account_format`, `invalid_account_length`, `invalid_clabe_checksum`, `invalid_card_luhn`, `clabe_prefix_not_recognized`, `bank_code_required_for_phone`, `invalid_bank_code`, `max_length_exceeded`, `beneficiary_already_registered` and `plan_cap_exceeded`. `account_number_invalid_type` and `label_invalid_type` fire when the field arrives as a type other than a string. Every field-level error carries `source.pointer`. */
+            /** @description The account failed validation, or the request hit a cap. The possible codes are `account_number_required`, `account_number_invalid_type`, `label_invalid_type`, `invalid_account_format`, `invalid_account_length`, `invalid_clabe_checksum`, `invalid_card_luhn`, `clabe_prefix_not_recognized`, `bank_code_required_for_phone`, `invalid_bank_code`, `bank_not_in_spei_catalog`, `max_length_exceeded`, `beneficiary_already_registered` and `plan_cap_exceeded`. `account_number_invalid_type` and `label_invalid_type` fire when the field arrives as a type other than a string. Every field-level error carries `source.pointer`. */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -10490,7 +10556,7 @@ export interface operations {
                 };
             };
             413: components["responses"]["PayloadTooLarge"];
-            /** @description The body failed validation. Possible codes are `no_valid_fields`, `invalid_account_format`, `invalid_account_length`, `invalid_clabe_checksum`, `invalid_card_luhn`, `clabe_prefix_not_recognized`, `bank_code_required_for_phone`, `invalid_bank_code`, `max_length_exceeded`, `beneficiary_already_registered`, `account_number_invalid_type`, and `label_invalid_type`. The last two fire when `account_number` or `label` arrive as a type other than a string (a number or an array, for instance). Every field-level error carries `source.pointer`. */
+            /** @description The body failed validation. Possible codes are `no_valid_fields`, `invalid_account_format`, `invalid_account_length`, `invalid_clabe_checksum`, `invalid_card_luhn`, `clabe_prefix_not_recognized`, `bank_code_required_for_phone`, `invalid_bank_code`, `bank_not_in_spei_catalog`, `max_length_exceeded`, `beneficiary_already_registered`, `account_number_invalid_type`, and `label_invalid_type`. The last two fire when `account_number` or `label` arrive as a type other than a string (a number or an array, for instance). Every field-level error carries `source.pointer`. */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -10976,7 +11042,7 @@ export interface operations {
             query?: {
                 /**
                  * @description Which rows to include, based on how they came out of the file.
-                 *     `valid` goes in as-is. `correctable` has a problem the platform can fix on its own — a bank inferred from the account number, say — and goes in too. `fatal` cannot be used and is dropped. `duplicate_account` and `duplicate_alias` clash with an existing beneficiary, by number or by name; the first is dropped and the second is kept anyway.
+                 *     `valid` goes in as-is. `correctable` has a problem the platform can fix on its own — a bank inferred from the account number, say — and goes in too. `fatal` cannot be used and is dropped. `duplicate_account` and `duplicate_alias` clash with an existing beneficiary, by number or by name; the first is dropped and the second is kept anyway. The server reads the parameter as an array: the working form is the repeated `buckets[]=x` (e.g. `?buckets[]=valid&buckets[]=fatal`); a comma-separated list (`buckets=a,b`) is ignored and returns all rows.
                  *     Without this filter every row comes back.
                  * @example [
                  *       "valid",
@@ -11412,7 +11478,10 @@ export interface operations {
     getMyRetryPolicy: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Read-only pass to view a validation detail as its owner sees it, issued from the administration panel. The API answers what it would answer to the owner, only on reads (`GET`/`HEAD`) of the detail routes; any write is rejected with `403` `view_as_read_only`. A pass from another session or an expired one responds `401` (`view_as_invalid`, `view_as_expired`); without the permission it responds `403` (`view_as_forbidden`); a route outside the list responds `403` (`view_as_route_not_allowed`). */
+                "X-View-As"?: components["parameters"]["ViewAsHeader"];
+            };
             path?: never;
             cookie?: never;
         };
