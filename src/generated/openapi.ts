@@ -1144,6 +1144,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/requests": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List API key requests
+         * @description Returns the authenticated user's API key requests, newest first, paginated server-side (`page`/`per_page`, capped at 100), with `meta.pagination` carrying the total.
+         *
+         *     It is the same list that feeds «Recent requests» on /api: `GET /v1/api/usage` only carries the latest 15 (`recent_requests`) for the KPIs and the quota; to walk the whole history, use this endpoint.
+         */
+        get: operations["listApiRequests"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/summary": {
         parameters: {
             query?: never;
@@ -5346,6 +5368,45 @@ export interface components {
                 used?: number;
             }[];
         };
+        /** @description User's API key request log entry. */
+        ApiRequest: {
+            /**
+             * @description HTTP verb of the request. One of `GET`, `POST`, `PUT`, `PATCH` or `DELETE`.
+             * @example POST
+             * @enum {string}
+             */
+            method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+            /**
+             * @description Normalized request path, without the query string.
+             * @example /v1/validate
+             */
+            endpoint?: string;
+            /**
+             * @description HTTP status code the API responded with.
+             * @example 200
+             */
+            response_status?: number;
+            /**
+             * @description Handler duration, in milliseconds.
+             * @example 1250
+             */
+            processing_time_ms?: number;
+            /**
+             * @description `true` when the request was made in the test bench (Playground).
+             * @example false
+             */
+            is_playground?: boolean;
+            created_at?: components["schemas"]["TimestampUTC"];
+        };
+        /** @description Response for `GET /v1/api/requests`: the authenticated user's API key requests, as one page (`page`/`per_page`, capped at 100) with `meta.pagination`. */
+        ListApiRequestsResponse: components["schemas"]["SuccessEnvelope"] & {
+            /** @description Response metadata and pagination. */
+            meta?: {
+                pagination?: components["schemas"]["PagePagination"];
+            };
+            /** @description Page of the user's API key requests. */
+            data: components["schemas"]["ApiRequest"][];
+        };
         /** @description JSON:API account dashboard summary with aggregate metrics, setup progress, and recent validations. */
         DashboardSummary: {
             /**
@@ -5392,7 +5453,7 @@ export interface components {
                  */
                 beneficiaries_count?: number;
                 /**
-                 * @description Number of milestones completed in the `/comenzar` wizard: (1) at least one non-withdrawn OCR validation exists, (2) at least one non-withdrawn manual validation exists, (3) at least one active beneficiary exists, and (4) both (1) and (2) are met. Maximum: `4`.
+                 * @description Number of milestones completed in the `/comenzar` wizard: (1) at least one active beneficiary exists, (2) at least one non-withdrawn OCR validation exists, and (3) both (1) and (2) are met. Maximum: `3`.
                  * @example 0
                  */
                 onboarding_milestones_completed?: number;
@@ -7855,7 +7916,7 @@ export interface components {
                 "application/json": components["schemas"]["ValidationQueued"];
             };
         };
-        /** @description The `etag_version` and `status` have not changed since the `If-None-Match` sent. The response has no body. */
+        /** @description The `etag_version`, `status`, and `beneficiary_saved` have not changed since the `If-None-Match` sent. The response has no body. */
         ValidationNotModified: {
             headers: {
                 /** @description Current ETag of the row (same as the `If-None-Match` received). */
@@ -8636,7 +8697,7 @@ export interface operations {
             /** @description Full validation details. In pre-terminal states (`queued`, `processing`) includes `Retry-After` and `meta.next_poll_after_seconds`. */
             200: {
                 headers: {
-                    /** @description Weak ETag that changes on each state transition. It follows the `W/"{etag_version}-{status}"` format and can be included in `If-None-Match` to receive HTTP status `304` when nothing has changed. */
+                    /** @description Weak ETag that changes on each state transition. It follows the `W/"{etag_version}-{status}-{beneficiary_saved}"` format, where the third segment is `1` when the beneficiary account is already in the owner's own catalog and `0` otherwise; it also changes when the beneficiary is saved or archived, even if the validation does not change. It can be included in `If-None-Match` to receive HTTP status `304` when nothing has changed. */
                     ETag?: string;
                     /** @description Seconds to wait before the next poll. Only present in `queued` and `processing` states. */
                     "Retry-After"?: number;
@@ -8657,6 +8718,11 @@ export interface operations {
                                  * @example María López
                                  */
                                 user_name?: string;
+                                /**
+                                 * @description `true` when the validation's beneficiary account is already in the owner's own catalog (active beneficiary). With `true`, the detail does not offer “Save beneficiary”; with `false`, it does. It only looks at the owner's own catalog, never the global one: an archived beneficiary does not count.
+                                 * @example false
+                                 */
+                                beneficiary_saved?: boolean;
                             };
                         };
                     };
@@ -9639,7 +9705,7 @@ export interface operations {
             /** @description Payment status queried. Returns the validation and, in `meta.recheck`, when it was queried, whether it changed to `returned`, and what verdict it had before. */
             200: {
                 headers: {
-                    /** @description Weak ETag of the validation after the query. It follows the `W/"{etag_version}-{status}"` format and rises on every query, even when the verdict does not change. */
+                    /** @description Weak ETag of the validation after the query. It follows the `W/"{etag_version}-{status}-{beneficiary_saved}"` format, where the third segment is `1` when the beneficiary account is already in the owner's own catalog and `0` otherwise; it rises on every query, even when the verdict does not change. */
                     ETag?: string;
                     /** @description Date when this operation was marked as deprecated (11 November 2026, RFC 8594). Spanish field names stop being accepted on 1 March 2027 (see the `Sunset` header). */
                     Deprecation?: string;
@@ -9658,6 +9724,11 @@ export interface operations {
                                  * @example María López
                                  */
                                 user_name?: string;
+                                /**
+                                 * @description `true` when the validation's beneficiary account is already in the owner's own catalog (active beneficiary). With `true`, the detail does not offer “Save beneficiary”; with `false`, it does. It only looks at the owner's own catalog, never the global one: an archived beneficiary does not count.
+                                 * @example false
+                                 */
+                                beneficiary_saved?: boolean;
                             };
                         };
                         meta?: {
@@ -11433,6 +11504,39 @@ export interface operations {
                     "application/json": components["schemas"]["SuccessEnvelope"] & {
                         data?: components["schemas"]["ApiUsage"];
                     };
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            429: components["responses"]["RateLimited"];
+        };
+    };
+    listApiRequests: {
+        parameters: {
+            query?: {
+                /**
+                 * @description Page (default 1).
+                 * @example 1
+                 */
+                page?: number;
+                /**
+                 * @description Rows per page (default 25; 100 maximum).
+                 * @example 25
+                 */
+                per_page?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Page of the user's API key requests, with `meta.pagination`. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ListApiRequestsResponse"];
                 };
             };
             401: components["responses"]["Unauthorized"];
