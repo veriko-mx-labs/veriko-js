@@ -10256,7 +10256,7 @@ export interface operations {
              *           "status": "404",
              *           "code": "spei_calendar_year_not_covered",
              *           "detail": "We do not have the calendar for 2030.",
-             *           "hint": "Request a year from 2024 to 2026.",
+             *           "hint": "Request a year from 2024 to 2027.",
              *           "docs_url": "https://docs.example.local/en/concepts/errors-taxonomy#spei_calendar_year_not_covered"
              *         }
              *       ],
@@ -10266,7 +10266,8 @@ export interface operations {
              *         "covered_years": [
              *           2024,
              *           2025,
-             *           2026
+             *           2026,
+             *           2027
              *         ]
              *       }
              *     }
@@ -10283,7 +10284,7 @@ export interface operations {
                      *           "status": "404",
                      *           "code": "spei_calendar_year_not_covered",
                      *           "detail": "No tenemos el calendario de 2030.",
-                     *           "hint": "Pide un año de 2024 a 2026.",
+                     *           "hint": "Pide un año de 2024 a 2027.",
                      *           "docs_url": "https://docs.example.local/es/concepts/errors-taxonomy#spei_calendar_year_not_covered"
                      *         }
                      *       ],
@@ -10293,7 +10294,8 @@ export interface operations {
                      *         "covered_years": [
                      *           2024,
                      *           2025,
-                     *           2026
+                     *           2026,
+                     *           2027
                      *         ]
                      *       }
                      *     }
