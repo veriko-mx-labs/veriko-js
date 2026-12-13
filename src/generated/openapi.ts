@@ -198,7 +198,7 @@ export interface paths {
         };
         /**
          * Export validations
-         * @description Downloads to a file the validations matching the filters.
+         * @description Downloads to a file the validations matching the filters. The date column is in the downloader's profile time zone and the header names it.
          *
          *     {% concept slug="exports-and-formats" %}The format is chosen{% /concept %} with `format`: `csv` by default, or `xlsx`.
          *
@@ -1102,7 +1102,8 @@ export interface paths {
          * @description Downloads the authenticated user's API activity log.
          *
          *     The format is chosen with `format` (`csv` by default, or `xlsx`), and the
-         *     range is bounded by `from` and `to`, both inclusive.
+         *     range is bounded by `from` and `to` as full days in the authenticated
+         *     user's time zone. The date column is in the downloader's profile time zone and the header names it.
          *
          *     {% callout type="note" %}
          *     The download carries at most 100,000 rows. `limit` only serves to lower
@@ -1496,7 +1497,7 @@ export interface paths {
         /**
          * Export endpoint deliveries as CSV or XLSX
          * @description Downloads up to 100,000 records of a specific webhook endpoint's delivery history.\
-         *     Download formats: `csv` or `xlsx`.
+         *     Download formats: `csv` or `xlsx`. The date column is in the downloader's profile time zone and the header names it.
          */
         get: operations["exportWebhookDeliveries"];
         put?: never;
@@ -1578,7 +1579,7 @@ export interface paths {
         /**
          * Export all deliveries as CSV or XLSX
          * @description Downloads the delivery history of **every** endpoint on the account as a
-         *     file, under the same filters and text search (`q`) as the list.
+         *     file, under the same filters and text search (`q`) as the list. The date column is in the downloader's profile time zone and the header names it.
          *
          *     {% concept slug="exports-and-formats" %}The format is
          *     chosen{% /concept %} with `?format`: `csv` by default, `xlsx` as the
@@ -1806,8 +1807,8 @@ export interface paths {
         };
         /**
          * Validation heatmap by day and hour
-         * @description Returns the user's validations grouped by day of week and hour of day,
-         *     over the last `days` days (max 90).
+         * @description Returns the user's validations grouped by day of week and hour of day
+         *     in the viewer's local timezone, over the last `days` days (max 90).
          *
          *     Only combinations with at least one validation are returned: the client
          *     fills in the 7×24 grid with the missing cells at zero.
@@ -1861,9 +1862,14 @@ export interface paths {
          *
          *     The interval size varies with the range:
          *
-         *     - `24h`: hourly.
-         *     - `7d` and `30d`: daily.
-         *     - `90d`: weekly, starting on Monday.
+         *     - `24h`: hourly; the `bucket` key is the UTC instant that starts the hour (`YYYY-MM-DD HH:00`).
+         *     - `7d` and `30d`: by the viewer's local day (`bucket` = local `YYYY-MM-DD`).
+         *     - `90d`: by the viewer's local week, starting on Monday (`bucket` = the local Monday).
+         *
+         *     The window aligns to the viewer's local calendar: `7d` and `30d` are
+         *     whole local days including today, and `90d` is the last 13 local
+         *     weeks including the current one (between 85 and 91 days depending on
+         *     the day of the week). `24h` is the rolling window of the last 24 hours.
          *
          *     The `volume` metric breaks down into manual (`direct`) and OCR (`ocr`) validations.
          *
@@ -5308,12 +5314,12 @@ export interface components {
         /** @description API usage statistics, validation quota, and Banxico status for the account. */
         ApiUsage: {
             /**
-             * @description Number of the user's API key requests on the current calendar day (UTC).
+             * @description Number of the user's API key requests on the current calendar day in their profile time zone.
              * @example 42
              */
             requests_today?: number;
             /**
-             * @description Number of the user's API key requests in the current calendar month (UTC).
+             * @description Number of the user's API key requests in the current calendar month in their profile time zone.
              * @example 580
              */
             requests_month?: number;
@@ -5423,12 +5429,12 @@ export interface components {
                  */
                 total_validations?: number;
                 /**
-                 * @description Number of validations in the current UTC calendar month. Includes withdrawn and playground validations.
+                 * @description Number of validations in the current calendar month in the organization owner's time zone. Includes withdrawn and playground validations.
                  * @example 96
                  */
                 monthly_validations?: number;
                 /**
-                 * @description Number of non-withdrawn validations in the current UTC month whose stored state is `queued` or `processing`.
+                 * @description Number of non-withdrawn validations in the current month in the organization owner's time zone whose stored state is `queued` or `processing`.
                  * @example 3
                  */
                 pending_month?: number;
@@ -6333,12 +6339,12 @@ export interface components {
                 /** @description Map cells; each entry is a (`day_of_week`, `hour_of_day`) combination with its count. */
                 buckets?: {
                     /**
-                     * @description Day of week in UTC (0 = Sunday … 6 = Saturday).
+                     * @description Day of week in the viewer's local timezone (0 = Sunday … 6 = Saturday).
                      * @example 0
                      */
                     day_of_week?: number;
                     /**
-                     * @description Hour of day (0-23), in UTC.
+                     * @description Hour of day (0-23) in the viewer's local timezone.
                      * @example 0
                      */
                     hour_of_day?: number;
@@ -6362,12 +6368,12 @@ export interface components {
              */
             total?: number;
             /**
-             * @description Number of validations created on the current calendar day (UTC).
+             * @description Number of validations created on the current calendar day, in the authenticated user's time zone.
              * @example 37
              */
             today?: number;
             /**
-             * @description Number of validations created on the previous calendar day (UTC).
+             * @description Number of validations created on the previous calendar day, in the authenticated user's time zone.
              * @example 42
              */
             yesterday?: number;
@@ -6421,7 +6427,7 @@ export interface components {
              * @enum {string}
              */
             scope?: "self" | "global";
-            /** @description Data points in chronological order. The shape of each point depends on `metric`: for `volume` it includes `bucket`, `total`, `direct`, `ocr`, `valid`, `errored`; for `latency` it includes `bucket`, `p50`, `p95`, `p99`, `avg`. */
+            /** @description Data points in chronological order. The shape of each point depends on `metric`: for `volume` it includes `bucket`, `total`, `direct`, `ocr`, `valid`, `errored`; for `latency` it includes `bucket`, `p50`, `p95`, `p99`, `avg`. The `bucket` key is the UTC instant that starts the hour in `24h` (`YYYY-MM-DD HH:00`), the viewer's local day in `7d`/`30d`, and the local Monday of their week in `90d` (both `YYYY-MM-DD`). */
             series?: {
                 [key: string]: unknown;
             }[];
@@ -6525,7 +6531,7 @@ export interface components {
         };
         /** @description Account financial indicators for a calendar month, with aggregates, breakdowns, and comparison with the previous month. */
         FinanceSummaryAttributes: {
-            /** @description Time range of the summary (full calendar month). */
+            /** @description Time range of the summary (full calendar month, in the account owner's timezone). */
             period?: {
                 /**
                  * @description Month in `YYYY-MM` format.
@@ -6644,11 +6650,11 @@ export interface components {
              * @example 412
              */
             avg_processing_ms?: number;
-            /** @description Daily breakdown for days with activity. Days with no validations are omitted. */
+            /** @description Daily breakdown for days with activity, grouped by day in the account owner's timezone. Days with no validations are omitted. */
             daily_breakdown?: {
                 /**
                  * Format: date
-                 * @description Day the row belongs to.
+                 * @description Day the row belongs to, in the account owner's timezone.
                  * @example 2026-04-15
                  */
                 date?: string;
@@ -6926,13 +6932,13 @@ export interface components {
         CreateCepArchiveRequest: {
             /**
              * Format: date
-             * @description Start date (inclusive, `YYYY-MM-DD`).
+             * @description Start date (`YYYY-MM-DD`) in the time zone of the account owner (the authenticated user, or the account named in `user_id`).
              * @example 2026-04-01
              */
             from: string;
             /**
              * Format: date
-             * @description End date (inclusive, `YYYY-MM-DD`). Must be ≥ `from`.
+             * @description End date (`YYYY-MM-DD`) in the time zone of the account owner (the authenticated user, or the account named in `user_id`), full day included. Must be ≥ `from`.
              * @example 2026-04-30
              */
             to: string;
@@ -8350,12 +8356,12 @@ export interface operations {
                  */
                 type?: "direct" | "ocr";
                 /**
-                 * @description Inclusive start date, applied to the validation creation date. Sending it as a list (`from[]=`) returns HTTP status `422` with `invalid_filter`.
+                 * @description Start date (`YYYY-MM-DD`) in the authenticated user's time zone, applied to the validation creation date. Sending it as a list (`from[]=`) returns HTTP status `422` with `invalid_filter`.
                  * @example 2025-01-01
                  */
                 from?: string;
                 /**
-                 * @description Inclusive end date, applied to the validation creation date. Sending it as a list (`to[]=`) returns HTTP status `422` with `invalid_filter`.
+                 * @description End date (`YYYY-MM-DD`) in the authenticated user's time zone, full day included, applied to the validation creation date. Sending it as a list (`to[]=`) returns HTTP status `422` with `invalid_filter`.
                  * @example 2025-03-31
                  */
                 to?: string;
@@ -8467,12 +8473,12 @@ export interface operations {
                  */
                 type?: "direct" | "ocr";
                 /**
-                 * @description Inclusive start date, applied to the validation creation date.
+                 * @description Start date (`YYYY-MM-DD`) in the authenticated user's time zone, applied to the validation creation date.
                  * @example 2025-01-01
                  */
                 from?: string;
                 /**
-                 * @description Inclusive end date, applied to the validation creation date.
+                 * @description End date (`YYYY-MM-DD`) in the authenticated user's time zone, full day included, applied to the validation creation date.
                  * @example 2025-03-31
                  */
                 to?: string;
@@ -8581,12 +8587,12 @@ export interface operations {
                  */
                 type?: "direct" | "ocr";
                 /**
-                 * @description Inclusive start date, applied to the validation creation date.
+                 * @description Start date (`YYYY-MM-DD`) in the authenticated user's time zone, applied to the validation creation date.
                  * @example 2025-01-01
                  */
                 from?: string;
                 /**
-                 * @description Inclusive end date, applied to the validation creation date.
+                 * @description End date (`YYYY-MM-DD`) in the authenticated user's time zone, full day included, applied to the validation creation date.
                  * @example 2025-03-31
                  */
                 to?: string;
@@ -10416,7 +10422,7 @@ export interface operations {
                  */
                 banks?: string;
                 /**
-                 * @description Creation day (`YYYY-MM-DD`). An impossible date is ignored.
+                 * @description Creation day (`YYYY-MM-DD`) in the authenticated user's time zone. An impossible date is ignored.
                  * @example 2026-04-01
                  */
                 date?: string;
@@ -11457,12 +11463,12 @@ export interface operations {
                  */
                 limit?: number;
                 /**
-                 * @description Start date (inclusive) of the range to export, in ISO 8601 format (YYYY-MM-DD).
+                 * @description Start date (YYYY-MM-DD) of the range to export, in the authenticated user's time zone.
                  * @example 2026-05-01
                  */
                 from?: string;
                 /**
-                 * @description End date (inclusive) of the range to export, in ISO 8601 format (YYYY-MM-DD).
+                 * @description End date (YYYY-MM-DD) of the range to export, in the authenticated user's time zone, full day included.
                  * @example 2026-05-17
                  */
                 to?: string;
@@ -12405,13 +12411,13 @@ export interface operations {
                  */
                 response_status?: string[];
                 /**
-                 * @description Deliveries created from this moment on, inclusive. Takes a date (`2026-10-01`, UTC midnight) or an ISO 8601 date-time with its offset.
+                 * @description Deliveries created from this moment on, inclusive. Takes a date (`2026-10-01`, full day in the authenticated user's time zone) or an ISO 8601 date-time with its offset.
                  * @example 2026-10-01T00:00:00Z
                  */
                 from?: string;
                 /**
-                 * @description Deliveries created up to this moment, inclusive. A bare date reaches the end of that day in UTC.
-                 * @example 2026-10-15T23:59:59Z
+                 * @description Deliveries created up to this moment: a bare date is the full day in the authenticated user's time zone; an ISO 8601 instant with its offset is exclusive.
+                 * @example 2026-10-16T00:00:00Z
                  */
                 to?: string;
                 /**
@@ -12505,13 +12511,13 @@ export interface operations {
                  */
                 response_status?: string[];
                 /**
-                 * @description Deliveries created from this moment on, inclusive. Takes a date (`2026-10-01`, UTC midnight) or an ISO 8601 date-time with its offset.
+                 * @description Deliveries created from this moment on, inclusive. Takes a date (`2026-10-01`, full day in the authenticated user's time zone) or an ISO 8601 date-time with its offset.
                  * @example 2026-10-01T00:00:00Z
                  */
                 from?: string;
                 /**
-                 * @description Deliveries created up to this moment, inclusive. A bare date reaches the end of that day in UTC.
-                 * @example 2026-10-15T23:59:59Z
+                 * @description Deliveries created up to this moment: a bare date is the full day in the authenticated user's time zone; an ISO 8601 instant with its offset is exclusive.
+                 * @example 2026-10-16T00:00:00Z
                  */
                 to?: string;
                 /**
@@ -12808,7 +12814,7 @@ export interface operations {
         parameters: {
             query?: {
                 /**
-                 * @description Filter — Time window covered by the series: `24h` (last 24 hours), `7d` (last 7 days), `30d` (last 30 days), or `90d` (last 90 days).
+                 * @description Filter — Time window covered by the series: `24h` (last 24 hours), `7d` (last 7 local days including today), `30d` (last 30 local days including today), or `90d` (last 13 local weeks including the current one). The window aligns to the viewer's local calendar.
                  *
                  *     The interval size scales with the window, so two queries over different windows are not comparable point by point.
                  * @example 7d
@@ -12925,7 +12931,7 @@ export interface operations {
         parameters: {
             query: {
                 /**
-                 * @description Month to query in `YYYY-MM` format.
+                 * @description Month to query in `YYYY-MM` format. The month is cut in the time zone of whoever is querying.
                  * @example 2026-04
                  */
                 month: string;
@@ -12984,7 +12990,7 @@ export interface operations {
         parameters: {
             query: {
                 /**
-                 * @description Statement month in `YYYY-MM` format.
+                 * @description Statement month in `YYYY-MM` format. The month is cut in the account owner's time zone. The times in the Date column are in that same time zone, written in the header.
                  * @example 2026-04
                  */
                 month: string;
@@ -13060,7 +13066,7 @@ export interface operations {
         parameters: {
             query: {
                 /**
-                 * @description Month to report in `YYYY-MM` format.
+                 * @description Month to report in `YYYY-MM` format. In the preview (`format=preview`) the month is cut in the time zone of whoever is querying; in the download, in the account owner's time zone. The times in the Date column are in that same time zone, written in the header.
                  * @example 2026-04
                  */
                 month: string;
@@ -13162,7 +13168,7 @@ export interface operations {
         parameters: {
             query: {
                 /**
-                 * @description Month to report in `YYYY-MM` format.
+                 * @description Month to report in `YYYY-MM` format. In the preview (`format=preview`) the month is cut in the time zone of whoever is querying; in the download, in the account owner's time zone. The times in the First and Last columns are in that same time zone, written in the header.
                  * @example 2026-04
                  */
                 month: string;
@@ -13264,7 +13270,7 @@ export interface operations {
         parameters: {
             query: {
                 /**
-                 * @description Month to report in `YYYY-MM` format.
+                 * @description Month to report in `YYYY-MM` format. In the preview (`format=preview`) the month is cut in the time zone of whoever is querying; in the download, in the account owner's time zone.
                  * @example 2026-04
                  */
                 month: string;
@@ -13366,7 +13372,7 @@ export interface operations {
         parameters: {
             query: {
                 /**
-                 * @description Month to export in `YYYY-MM` format.
+                 * @description Month to export in `YYYY-MM` format. In the preview (`format=preview`) the month is cut in the time zone of whoever is querying; in the download, in the account owner's time zone. The date in the Date column (`DD/MM/YYYY`) is the day in that same time zone, written in the header.
                  * @example 2026-04
                  */
                 month: string;
@@ -13473,12 +13479,12 @@ export interface operations {
         parameters: {
             query: {
                 /**
-                 * @description Start date (inclusive, `YYYY-MM-DD`).
+                 * @description Start date (`YYYY-MM-DD`) in the time zone of the account owner (the authenticated user, or the account named in `user_id`).
                  * @example 2026-04-01
                  */
                 from: string;
                 /**
-                 * @description End date (inclusive, `YYYY-MM-DD`). Must be ≥ `from`.
+                 * @description End date (`YYYY-MM-DD`) in the time zone of the account owner (the authenticated user, or the account named in `user_id`), full day included. Must be ≥ `from`.
                  * @example 2026-04-30
                  */
                 to: string;
