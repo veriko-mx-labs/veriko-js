@@ -7891,6 +7891,15 @@ export interface components {
                 "application/json": components["schemas"]["ErrorResponse"];
             };
         };
+        /** @description The resource does not exist or is not visible to the client */
+        NotFound: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["Error"];
+            };
+        };
         /** @description Validation enqueued. Poll `GET /v1/validations/{id}` until one of the terminal statuses (`valid`, `not_found`, `cep_unavailable`, `invalid`, `returned`, `failed`, `error`). `meta.next_poll_after_seconds` hints the recommended first-poll interval. Without `?async=1`, this response arrives when the Banxico query takes longer than 45 seconds, with `meta.async_reason` set to `sync_deadline`. */
         ValidationQueuedAccepted: {
             headers: {
@@ -7962,15 +7971,6 @@ export interface components {
                  *     }
                  */
                 "application/json": components["schemas"]["ErrorResponse"];
-            };
-        };
-        /** @description The resource does not exist or is not visible to the client */
-        NotFound: {
-            headers: {
-                [name: string]: unknown;
-            };
-            content: {
-                "application/json": components["schemas"]["Error"];
             };
         };
         /**
