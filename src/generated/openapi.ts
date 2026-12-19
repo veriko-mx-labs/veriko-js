@@ -3127,7 +3127,7 @@ export interface components {
                  */
                 push_enabled?: boolean;
                 /**
-                 * @description `true` when the account has a linked Telegram chat.
+                 * @description `true` when the account holds a live link with the main Telegram bot.
                  * @example false
                  */
                 telegram_linked?: boolean;
@@ -7034,6 +7034,21 @@ export interface components {
              * @example sub_1OaBcDeFgHiJk2
              */
             stripe_subscription_id?: string | null;
+            /**
+             * @description Identifier of the base price the subscription is contracted on in Stripe (`price_...`). It may be an archived price if the catalog changed after subscribing. `null` when there is no contracted snapshot (for example, `source` is not `stripe`).
+             * @example price_1OaBcDeFgHiJk2
+             */
+            contracted_stripe_price_id?: string | null;
+            /**
+             * @description Contracted unit amount of the base price, in the minor unit of `currency`. This is the price the subscription pays today, not the plan's catalog price. `null` when there is no contracted snapshot.
+             * @example 8900
+             */
+            contracted_unit_amount?: number | null;
+            /**
+             * @description Quantity on the contracted base item. `null` when there is no contracted snapshot.
+             * @example 1
+             */
+            contracted_quantity?: number | null;
             /**
              * @description Reason recorded when the subscription was granted by an admin. `null` when `source` is not `admin_granted`.
              * @example cortesía soporte
