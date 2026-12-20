@@ -7192,6 +7192,48 @@ export interface components {
                  */
                 has_subscription?: boolean;
                 quota?: components["schemas"]["BillingSubscriptionQuotaMeta"];
+                /** @description Voluntary pause window of the paid subscription. Only present when a pause is scheduled or in effect; while the pause is in effect, `data` is the free plan and this block names the paused plan and its automatic resume. */
+                pause?: {
+                    /**
+                     * @description `pause_scheduled` when the pause has not taken effect yet; `paused` when it is already in effect.
+                     * @example paused
+                     * @enum {string}
+                     */
+                    status?: "pause_scheduled" | "paused";
+                    /**
+                     * Format: date-time
+                     * @description Pause start in UTC.
+                     * @example 2027-01-20T12:00:00Z
+                     */
+                    pause_starts_at?: string | null;
+                    /**
+                     * Format: date-time
+                     * @description Automatic resume in UTC.
+                     * @example 2027-03-20T12:00:00Z
+                     */
+                    pause_resume_at?: string | null;
+                    /**
+                     * @description Plan of the paused subscription.
+                     * @example negocio
+                     */
+                    plan_slug?: string;
+                    /**
+                     * @description Visible name of the paused plan.
+                     * @example Negocio
+                     */
+                    plan_name?: string;
+                    /**
+                     * @description Stripe identifier of the paused subscription (`sub_...`).
+                     * @example sub_1OaBcDeFgHiJk2
+                     */
+                    stripe_subscription_id?: string;
+                    /**
+                     * Format: date-time
+                     * @description Period end of the paused subscription, in UTC.
+                     * @example 2027-01-20T12:00:00Z
+                     */
+                    current_period_end?: string | null;
+                };
                 /** @description Checkout Session verification (R-U1). Only present when the request carries `?session_id=`. `verified` is `true` only when the attempt belongs to this account and is `completed` via webhook, and the active subscription is from Stripe, current, and on the same plan as the attempt. */
                 checkout_session?: {
                     /**
