@@ -3220,12 +3220,12 @@ export interface components {
              */
             numeric_reference?: string;
             /**
-             * @description **SPEI name or code** of the sending bank. When it is missing or incorrect, the tracking key may provide it. If it still cannot be resolved, the response is an HTTP status `422`.
+             * @description **SPEI name or code** of the sending bank. The SPEI code has 4 or 5 digits; 3 digits are the CLABE prefix, not the code. When it is missing or incorrect, the tracking key may provide it. If it still cannot be resolved, the response is an HTTP status `422`.
              * @example BANCO NACIONAL DE MEXICO
              */
             sender_bank?: string;
             /**
-             * @description **SPEI name / code** of the receiving bank. Optional when the bank can be identified from `beneficiary_account`. If it cannot be resolved, the response is HTTP status `422`.
+             * @description **SPEI name / code** of the receiving bank. The SPEI code has 4 or 5 digits; 3 digits are the CLABE prefix, not the code. Optional when the bank can be identified from `beneficiary_account`. If it cannot be resolved, the response is HTTP status `422`.
              * @example BBVA MEXICO
              */
             receiver_bank?: string;
@@ -8190,7 +8190,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             409: components["responses"]["IdempotencyKeyInProgress"];
             413: components["responses"]["PayloadTooLarge"];
-            /** @description The request data is invalid. It responds with an HTTP status `422` (with `code` in the body). Codes for this operation: `account_and_candidates_mutually_exclusive`, `candidate_accounts_invalid`, `alias_conflict`; the rest are in {% concept slug="errors-taxonomy" %}the error taxonomy{% /concept %}. No `preflight_failed` rejection consumes quota. */
+            /** @description The request data is invalid. It responds with an HTTP status `422` (with `code` in the body). Codes for this operation: `account_and_candidates_mutually_exclusive`, `candidate_accounts_invalid`, `alias_conflict`; the rest are in {% concept slug="errors-taxonomy" %}the error taxonomy{% /concept %}. No `preflight_failed` rejection consumes quota. A format `422` does not spend quota, but it does count toward the per-minute request limit. */
             422: {
                 headers: {
                     [name: string]: unknown;
