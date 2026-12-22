@@ -2645,7 +2645,7 @@ export interface webhooks {
 }
 export interface components {
     schemas: {
-        /** @description A single error: the stable code the client branches on, the human-readable message — that one translated —, the HTTP status, and, when the failure is about one field, the pointer naming it. */
+        /** @description A single error: the stable code the client branches on, the human-readable message (that one translated), the HTTP status, and, when the failure is about one field, the pointer naming it. */
         ErrorObject: {
             /**
              * @description HTTP status code as a string.
@@ -2653,24 +2653,24 @@ export interface components {
              */
             status: string;
             /**
-             * @description Stable, machine-readable error code (contract). Never translated. Clients must branch on this field.
+             * @description Stable, machine-readable error code (contract). Never translated. Branching is done on this field.
              * @example validation_error
              */
             code: string;
             /**
-             * @description Human-readable error message. Translated per `Accept-Language` (`es` / `en`).
-             * @example El campo send_date es obligatorio.
+             * @description Human-readable error message, in the resolved language of the request (`es` / `en`).
+             * @example Hay datos por corregir.
              */
             detail: string;
             /**
-             * @description The next step, in one sentence and in the language of `detail`. Only present for codes that have a clear one; do not branch on its text.
-             * @example Envía la clave en `tracking_key` o el número en `numeric_reference`.
+             * @description The next step, in one sentence and in the language of `detail`. Only present for codes that have a clear one; branching is not done on its text.
+             * @example Usa la referencia numérica solo si no hay clave de rastreo.
              */
             hint?: string;
             /**
              * Format: uri
-             * @description Portal page that explains the error, in the request's language. Only present for codes that have one.
-             * @example https://docs.veriko.mx/es/how-to/validate-ocr
+             * @description Portal page that explains the error, in the resolved language of the request: the code's own page or its row on the error-codes page. Only present for public codes.
+             * @example https://docs.veriko.mx/es/concepts/errors-taxonomy#validation_error
              */
             docs_url?: string;
             /** @description Structured source of the error (JSON Pointer to the failing field). */
@@ -2679,13 +2679,13 @@ export interface components {
                  * @description JSON Pointer (RFC 6901) to the field that caused the error (e.g. `/data/attributes/send_date`).
                  * @example /data/attributes/send_date
                  */
-                pointer?: string;
+                pointer: string;
             };
         };
         /**
-         * @description Companion descriptor present in the `meta` block of every response (and in
-         *     the `meta` of outgoing webhook bodies). Lets clients assert the timezone
-         *     contract without re-reading the spec.
+         * @description Companion descriptor present in the `meta` block of every enveloped response (and in the `meta` of
+         *     outgoing webhook bodies). It lets the integration assert the timezone contract without re-reading
+         *     the specification.
          * @example {
          *       "timezone": "UTC",
          *       "format": "ISO 8601"
@@ -2693,25 +2693,38 @@ export interface components {
          */
         DatetimeMeta: {
             /**
-             * @description Always `UTC`: The canonical timezone for every datetime field in the body.
+             * @description Always `UTC`: the canonical timezone for every datetime field in the body.
              * @example UTC
              * @enum {string}
              */
             timezone: "UTC";
             /**
-             * @description Always `ISO 8601`: Explicit `Z` suffix on every datetime.
+             * @description Always `ISO 8601`: explicit `Z` suffix on every datetime.
              * @example ISO 8601
              * @enum {string}
              */
             format: "ISO 8601";
         };
         /**
-         * @description Field-name change notice. It only appears on `POST /v1/validate`, `POST /v1/validate-ocr`, `GET /v1/validations`, `GET /v1/validations/{id}`, `POST /v1/validations/{id}/recheck`, `GET /v1/summary` and `GET /v1/finance/summary`, the same operations that send the `Deprecation` and `Sunset` headers. With `legacy_request_fields`, the request used Spanish field names; it is also sent on error responses. With `legacy_response_fields`, the request used English names only and the notice refers to the Spanish fields the response duplicates; it is sent on successful responses only.
+         * @description Field-name change notice. It only appears on `POST /v1/validate`,
+         *     `POST /v1/validate-ocr`, `GET /v1/validations` and
+         *     `GET /v1/validations/{id}`.
+         *
+         *     It also appears on `POST /v1/validations/{id}/recheck`,
+         *     `GET /v1/summary` and `GET /v1/finance/summary`, the same operations
+         *     that send the `Deprecation` and `Sunset` headers.
+         *
+         *     With `legacy_request_fields`, the request used Spanish field names;
+         *     it is also sent on error responses.
+         *
+         *     With `legacy_response_fields`, the request used no Spanish names and
+         *     the notice refers to the Spanish fields the response duplicates; it
+         *     is sent on successful responses only.
          * @example {
          *       "code": "legacy_request_fields",
          *       "message": "This request uses Spanish field names, which are accepted until March 1, 2027. From that date, the API will only accept and return English field names. You can migrate whenever it suits you; see the migration guide.",
          *       "sunset": "2027-03-01",
-         *       "documentation_url": "https://docs.veriko.mx/en/how-to/migrate-to-english-field-names",
+         *       "documentation_url": "https://docs.veriko.mx/es/how-to/migrate-to-english-field-names",
          *       "legacy_fields": [
          *         "send_date",
          *         "amount"
@@ -2739,7 +2752,7 @@ export interface components {
             /**
              * Format: uri
              * @description Migration guide to the English names, in the response language.
-             * @example https://docs.veriko.mx/en/how-to/migrate-to-english-field-names
+             * @example https://docs.veriko.mx/es/how-to/migrate-to-english-field-names
              */
             documentation_url: string;
             /**
@@ -2754,13 +2767,26 @@ export interface components {
         /**
          * Format: date-time
          * @description ISO 8601 timestamp in UTC with an explicit `Z` suffix; for example,
-         *     `"2026-05-01T05:14:38Z"`. The `*_at`, `*_end`, `*_start`, and `*_date`
-         *     fields follow this format. `meta.datetime` describes the same contract in
-         *     the response.
+         *     `"2026-05-01T05:14:38Z"`.
+         *
+         *     Instant fields (`*_at`, `*_end`, `*_start`) follow this format; a
+         *     `*_date` field that carries only the date is declared as a date, with
+         *     no time. `meta.datetime` describes the same contract in the
+         *     response.
          * @example 2026-05-01T05:14:38Z
          */
         TimestampUTC: string;
-        /** @description Validation quota as it stood after this request. Only present on responses that check or charge the quota (direct, OCR and asynchronous validations, also on the 429 for an exhausted quota) and it says the same as the `X-Quota-*` headers. `limit` and `remaining` are the hard cap, where service stops; `included` and `included_remaining` are what the plan includes at no extra charge, and `overage_used` is what went past that and is billed separately. */
+        /**
+         * @description Validation quota recorded when this request was checked or charged.
+         *     Only present on responses that check or charge the quota (direct,
+         *     OCR and asynchronous validations) and it says the same as the
+         *     `X-Quota-*` headers.
+         *
+         *     `limit` and `remaining` are the hard cap, where service stops.
+         *     `included` and `included_remaining` are what the plan includes at no
+         *     extra charge, and `overage_used` is what went past that and is billed
+         *     separately.
+         */
         QuotaSnapshot: {
             /**
              * @description Where the quota comes from: `cycle` (the subscription cycle) or `trial` (the initial trial of an account that has not claimed its plan).
@@ -2774,7 +2800,7 @@ export interface components {
              */
             included: number;
             /**
-             * @description Validations consumed in the cycle, counting this one.
+             * @description Validations consumed in the cycle when the quota was recorded; on the response that charges the validation, the count already includes this one.
              * @example 820
              */
             used: number;
@@ -2784,12 +2810,12 @@ export interface components {
              */
             included_remaining: number;
             /**
-             * @description `true` when overage is enabled: you can validate above `included`, up to `limit`, billed separately.
+             * @description `true` when overage is enabled: validations can go above `included`, up to `limit`, billed separately.
              * @example true
              */
             overage_enabled: boolean;
             /**
-             * @description Validations above `included` in the cycle; billed separately at the end of the period. `0` without overage.
+             * @description Validations above `included` in the cycle; billed separately as overage usage. `0` without overage enabled or without going past `included`.
              * @example 170
              */
             overage_used: number;
@@ -2805,9 +2831,9 @@ export interface components {
             remaining: number;
             resets_at: components["schemas"]["TimestampUTC"];
         };
-        /** @description Standard error response wrapper. The `code` field within each error is the stable, machine-readable contract — clients must branch on `code`, not `detail`. */
+        /** @description Standard error response envelope. The `code` field within each error is the stable, machine-readable contract and is never translated: clients must branch on `code`, not `detail`. */
         ErrorResponse: {
-            /** @description List of one or more errors that occurred during the request. Each entry includes `status`, `code`, `detail` and, optionally, `source.pointer` referencing the field that failed. */
+            /** @description List of one or more errors that occurred during the request. Each entry includes `status`, `code` and `detail`, and may include `hint`, `docs_url` and `source.pointer` referencing the field that failed. */
             errors: components["schemas"]["ErrorObject"][];
             /** @description Response metadata including API version, route prefix, unique request identifier, and the server timestamp in UTC. */
             meta: {
@@ -2822,7 +2848,7 @@ export interface components {
                  */
                 api_version?: string;
                 /**
-                 * @description Unique request identifier, 24 hexadecimal characters. Keep it and quote it when you contact support: it locates the request.
+                 * @description Unique request identifier, 24 hexadecimal characters. It is the value that locates the request when contacting support.
                  * @example a1b2c3d4e5f66f5e4d3c2b1a
                  */
                 request_id?: string;
@@ -2836,64 +2862,127 @@ export interface components {
                 quota?: components["schemas"]["QuotaSnapshot"];
                 /**
                  * Format: uuid
-                 * @description Identifier of the validation that was created before failing. Only present on `POST /v1/validate` and `POST /v1/validate-ocr` errors when the validation was already recorded with status `failed` or `error`; fetch it with `GET /v1/validations/{id}` to see the reason and what was read.
+                 * @description Identifier of the validation that was created before failing.
+                 *
+                 *     Only present on `POST /v1/validate` and `POST /v1/validate-ocr`
+                 *     errors when the validation was already recorded with status
+                 *     `failed` or `error`; `GET /v1/validations/{id}` shows the reason
+                 *     and what was read.
                  * @example 74fa884a-2bdb-4d9d-b36f-3a2def754984
                  */
                 validation_id?: string;
                 /**
-                 * @description ID of the open import job. Only present on the `422` with `import_already_in_flight` from `POST /v1/validations/imports`: the account already has a job in progress and this is its id; the app uses it to take the user to confirm or cancel it.
+                 * @description ID of the open import job.
+                 *
+                 *     Only present on the `422` with `import_already_in_flight` from
+                 *     `POST /v1/validations/imports`: the account already has a job in
+                 *     progress and this is its id; the app uses it to take the user to
+                 *     confirm or cancel it.
                  * @example 42
                  */
                 open_import_id?: string;
                 /**
-                 * @description `true` when the account is still on the unclaimed guest plan and the exhausted quota is the trial one. Only present on the `429` with `quota_exceeded` from `POST /v1/validate` and `POST /v1/validate-ocr`: waiting for the next period is not enough, the free plan must be claimed.
+                 * @description `true` when the account is still on the unclaimed guest plan.
+                 *
+                 *     Only present on the `429` with `quota_exceeded` from
+                 *     `POST /v1/validate` and `POST /v1/validate-ocr`: waiting for the
+                 *     next period is not enough, the free plan must be claimed.
                  * @example true
                  */
                 plan_unclaimed?: boolean;
                 /**
-                 * @description Account plan slug. Only present alongside `plan_unclaimed` on the `429` with `quota_exceeded` from `POST /v1/validate` and `POST /v1/validate-ocr`.
+                 * @description Account plan slug. Only present on the `429` with `quota_exceeded` from `POST /v1/validate` and `POST /v1/validate-ocr`, alongside `plan_unclaimed` or `overage_available`.
                  * @example guest
                  */
                 plan_slug?: string;
+                /**
+                 * @description `true` when the plan allows enabling overage. Only present on the `429` with `quota_exceeded` from a hybrid plan without overage enabled, alongside `plan_slug` and `included`.
+                 * @example true
+                 */
+                overage_available?: boolean;
+                /**
+                 * @description Validations included in the cycle. Only present alongside `overage_available` on the `429` with `quota_exceeded`.
+                 * @example 650
+                 */
+                included?: number;
+                /**
+                 * @description Permission missing for the operation. Only present on the `403` of a request with an API key or access token when the missing permission is known; the same value is in the `scope` parameter of the `WWW-Authenticate` header.
+                 * @example validations.records.read
+                 */
+                required_permission?: string;
+                /**
+                 * @description Notice that third-party security testing is not authorized, in
+                 *     Spanish and English.
+                 *
+                 *     Only present on error responses that reveal probing: a `403`, a
+                 *     rejected private-URL code, or a `401` or `404` on administration
+                 *     routes.
+                 */
+                security_notice?: {
+                    /** @description Notice text in Spanish. */
+                    es: string;
+                    /** @description Notice text in English. */
+                    en: string;
+                    /**
+                     * Format: uri
+                     * @description Address of the service `security.txt` file.
+                     * @example https://example.com/.well-known/security.txt
+                     */
+                    policy: string;
+                };
+                /**
+                 * @description The same text as `detail`, in Spanish. Only present on the maintenance `503`, whose `detail` is always in English.
+                 * @example Esta parte del servicio está en mantenimiento programado. Vuelve a intentarlo más tarde.
+                 */
+                detail_es?: string;
+                /**
+                 * @description Key of the component under maintenance, or `null` when the cut covers a whole surface. Only present on the maintenance `503`.
+                 * @example null
+                 */
+                component?: string | null;
+                /**
+                 * @description Key of the surface under maintenance (`app` or `api`). Only present on the maintenance `503` when the cut covers a whole surface.
+                 * @example api
+                 */
+                surface?: string;
+                /**
+                 * Format: date-time
+                 * @description Planned end of the maintenance in ISO 8601 UTC, or `null` when there is no planned end. Only present on the maintenance `503`.
+                 * @example null
+                 */
+                ends_at?: string | null;
             };
         };
-        /** @description Error body of a response asking to wait before retrying (429 and 503): the standard error wrapper plus `meta.retry_after`, the seconds to wait, with the same value as the `Retry-After` header. Single place where `retry_after` is declared: routes do not copy it. */
+        /**
+         * @description Error body of a response asking to wait before retrying: the
+         *     standard error envelope plus `meta.retry_after`, the seconds to
+         *     wait, with the same value as the `Retry-After` header.
+         *
+         *     Carried by the `429`, by the `409` of an `Idempotency-Key` in progress
+         *     and by the `503` that declares this schema; the maintenance `503`
+         *     carries only the header. Single place where `retry_after` is
+         *     declared: routes do not copy it.
+         */
         RetryAfterError: components["schemas"]["ErrorResponse"] & {
             meta?: {
                 /**
                  * @description Seconds to wait before retrying. It is the same value as the `Retry-After` header, for clients that do not read HTTP headers.
                  * @example 45
                  */
-                retry_after?: number;
+                retry_after: number;
             };
         };
-        /** @description JSON:API-style error response. The `code` field is the stable, machine-readable contract and is never translated — clients must branch on `code`, not `detail`. The `detail` field is human-readable and translated per the `Accept-Language` request header. */
+        /**
+         * @description JSON:API-style error response. The `code` field is the stable,
+         *     machine-readable contract and is never translated: branching is done on
+         *     `code`, not on `detail`.
+         *
+         *     The `detail` field is human-readable and is in the resolved language of
+         *     the request.
+         */
         Error: {
-            /** @description List of one or more errors that occurred during the request. Each entry includes `status`, `code`, `detail` and, optionally, `source.pointer` referencing the field that failed. */
+            /** @description List of one or more errors that occurred during the request. Each entry includes `status`, `code` and `detail`, and may include `hint`, `docs_url` and `source.pointer` referencing the field that failed. */
             errors: components["schemas"]["ErrorObject"][];
-            /** @description Error response metadata, including the API version that served it and the unique request identifier for log correlation. */
-            meta?: {
-                /**
-                 * @description API version that processed the request.
-                 * @example 1.47.0
-                 */
-                version?: string;
-                /**
-                 * @description Unique request identifier, 24 hexadecimal characters. Keep it and quote it when you contact support: it locates the request.
-                 * @example a1b2c3d4e5f66f5e4d3c2b1a
-                 */
-                request_id?: string;
-                /**
-                 * @description Remaining attempts to verify the code. Only present on the `400` with `otp_invalid_code`: the `detail` carries the same count in prose; this field is its machine-readable value.
-                 * @example 3
-                 */
-                n?: number;
-            };
-        };
-        /** @description Standard successful response wrapper. The response payload is in `data`; request metadata is in `meta`; pagination or related links are in `links` when applicable. */
-        SuccessEnvelope: {
-            /** @description Main response payload. Shape varies by endpoint (object, array, or JSON:API envelope with `type`, `id`, `attributes`). */
-            data?: unknown;
             /** @description Response metadata including API version, route prefix, unique request identifier, and the server timestamp in UTC. */
             meta?: {
                 /**
@@ -2907,24 +2996,157 @@ export interface components {
                  */
                 api_version?: string;
                 /**
-                 * @description Unique request identifier, 24 hexadecimal characters. Keep it and quote it when you contact support: it locates the request.
+                 * @description Unique request identifier, 24 hexadecimal characters. It is the value that locates the request when contacting support.
+                 * @example a1b2c3d4e5f66f5e4d3c2b1a
+                 */
+                request_id?: string;
+                /**
+                 * @description Remaining attempts to verify the code. Only present on the `400` with `otp_invalid_code`: the `detail` carries the same count in prose; this field is its machine-readable value.
+                 * @example 3
+                 */
+                n?: number;
+                datetime?: components["schemas"]["DatetimeMeta"];
+                field_names_notice?: components["schemas"]["FieldNamesNotice"];
+                quota?: components["schemas"]["QuotaSnapshot"];
+                /**
+                 * Format: uuid
+                 * @description Identifier of the validation that was created before failing.
+                 *
+                 *     Only present on `POST /v1/validate` and `POST /v1/validate-ocr`
+                 *     errors when the validation was already recorded with status
+                 *     `failed` or `error`; `GET /v1/validations/{id}` shows the reason
+                 *     and what was read.
+                 * @example 74fa884a-2bdb-4d9d-b36f-3a2def754984
+                 */
+                validation_id?: string;
+                /**
+                 * @description ID of the open import job.
+                 *
+                 *     Only present on the `422` with `import_already_in_flight` from
+                 *     `POST /v1/validations/imports`: the account already has a job in
+                 *     progress and this is its id; the app uses it to take the user to
+                 *     confirm or cancel it.
+                 * @example 42
+                 */
+                open_import_id?: string;
+                /**
+                 * @description `true` when the account is still on the unclaimed guest plan.
+                 *
+                 *     Only present on the `429` with `quota_exceeded` from
+                 *     `POST /v1/validate` and `POST /v1/validate-ocr`: waiting for the
+                 *     next period is not enough, the free plan must be claimed.
+                 * @example true
+                 */
+                plan_unclaimed?: boolean;
+                /**
+                 * @description Account plan slug. Only present on the `429` with `quota_exceeded` from `POST /v1/validate` and `POST /v1/validate-ocr`, alongside `plan_unclaimed` or `overage_available`.
+                 * @example guest
+                 */
+                plan_slug?: string;
+                /**
+                 * @description `true` when the plan allows enabling overage. Only present on the `429` with `quota_exceeded` from a hybrid plan without overage enabled, alongside `plan_slug` and `included`.
+                 * @example true
+                 */
+                overage_available?: boolean;
+                /**
+                 * @description Validations included in the cycle. Only present alongside `overage_available` on the `429` with `quota_exceeded`.
+                 * @example 650
+                 */
+                included?: number;
+                /**
+                 * @description Permission missing for the operation. Only present on the `403` of a request with an API key or access token when the missing permission is known; the same value is in the `scope` parameter of the `WWW-Authenticate` header.
+                 * @example validations.records.read
+                 */
+                required_permission?: string;
+                /**
+                 * @description Notice that third-party security testing is not authorized, in
+                 *     Spanish and English.
+                 *
+                 *     Only present on error responses that reveal probing: a `403`, a
+                 *     rejected private-URL code, or a `401` or `404` on administration
+                 *     routes.
+                 */
+                security_notice?: {
+                    /** @description Notice text in Spanish. */
+                    es: string;
+                    /** @description Notice text in English. */
+                    en: string;
+                    /**
+                     * Format: uri
+                     * @description Address of the service `security.txt` file.
+                     * @example https://example.com/.well-known/security.txt
+                     */
+                    policy: string;
+                };
+                /**
+                 * @description The same text as `detail`, in Spanish. Only present on the maintenance `503`, whose `detail` is always in English.
+                 * @example Esta parte del servicio está en mantenimiento programado. Vuelve a intentarlo más tarde.
+                 */
+                detail_es?: string;
+                /**
+                 * @description Key of the component under maintenance, or `null` when the cut covers a whole surface. Only present on the maintenance `503`.
+                 * @example null
+                 */
+                component?: string | null;
+                /**
+                 * @description Key of the surface under maintenance (`app` or `api`). Only present on the maintenance `503` when the cut covers a whole surface.
+                 * @example api
+                 */
+                surface?: string;
+                /**
+                 * Format: date-time
+                 * @description Planned end of the maintenance in ISO 8601 UTC, or `null` when there is no planned end. Only present on the maintenance `503`.
+                 * @example null
+                 */
+                ends_at?: string | null;
+            };
+        };
+        /**
+         * @description Standard successful response envelope.
+         *
+         *     The response body is in `data`; request metadata is in `meta`; pagination or related links are
+         *     in `links` when applicable; included related resources are in `included` when the operation
+         *     carries them.
+         */
+        SuccessEnvelope: {
+            /** @description Main response body. The shape varies by endpoint (object, array, or JSON:API resource with `type`, `id` and `attributes`); it is `null` when the operation returns no resource. */
+            data?: unknown;
+            /** @description Related resources included alongside the primary one. It only appears when the operation carries them. */
+            included?: Record<string, never>[];
+            /** @description Response metadata: API version, route prefix, unique request identifier, and the timezone and format descriptor for dates. */
+            meta?: {
+                /**
+                 * @description API version that processed the request.
+                 * @example 1.47.0
+                 */
+                version?: string;
+                /**
+                 * @description API route prefix version (e.g. `v1`).
+                 * @example v1
+                 */
+                api_version?: string;
+                /**
+                 * @description Unique request identifier, 24 hexadecimal characters. It is the value that locates the request in support.
                  * @example a1b2c3d4e5f66f5e4d3c2b1a
                  */
                 request_id?: string;
                 datetime?: components["schemas"]["DatetimeMeta"];
                 field_names_notice?: components["schemas"]["FieldNamesNotice"];
             };
-            /** @description Pagination or related links, present only when the endpoint returns a paginated collection. */
+            /** @description Pagination or related links. They only appear when the operation includes them. */
             links?: Record<string, never>;
         };
-        /** @description Identity of a resource within the JSON:API envelope: the type it belongs to and its identifier. Every resource travelling in `data` carries it, alongside its `attributes`. */
+        /** @description Identity of a resource within the JSON:API envelope: the type it belongs to and its identifier. The resource's `attributes` travel alongside it, in the same object. */
         JsonApiResourceBase: {
             /**
              * @description Resource type. It is a fixed value per resource and does not vary between responses; it tells resources apart when a collection mixes several.
              * @example validation
              */
             type?: string;
-            /** @description Resource identifier, unique within its `type`. It always travels as a string, even when it originates from an auto-increment column. */
+            /**
+             * @description Resource identifier, unique within its `type`. It is always emitted as a string, even when it originates from an auto-increment column.
+             * @example 550e8400-e29b-41d4-a716-446655440000
+             */
             id?: string;
         };
         /**
@@ -3145,28 +3367,28 @@ export interface components {
              */
             _warnings?: ("subscription_unavailable" | "permissions_unavailable" | "notifications_unread_count_unavailable" | "notifications_push_unavailable" | "notifications_telegram_unavailable" | "legal_accepted_unavailable")[];
         };
-        /** @description Page-number pagination: which page is being seen, how many items each carries, how many there are in total, and how many pages that adds up to. */
+        /** @description Page-number pagination: the returned page, the size of each page, how many records there are in total, and how many pages that adds up to. */
         PagePagination: {
             /**
              * @description Returned page, starting at `1`.
              * @example 1
              */
-            page?: number;
+            page: number;
             /**
-             * @description Number of records returned per page.
+             * @description Applied page size; the last page may carry fewer records.
              * @example 50
              */
-            per_page?: number;
+            per_page: number;
             /**
              * @description Number of records matching the filters.
              * @example 128
              */
-            total?: number;
+            total: number;
             /**
-             * @description Number of available pages for the current `per_page`.
+             * @description Number of pages that result from `total` at the current `per_page`.
              * @example 3
              */
-            total_pages?: number;
+            total_pages: number;
         };
         /** @description Validation retry policy: activation, limit, interval, and eligible outcomes. */
         RetryPolicy: {
@@ -3220,12 +3442,12 @@ export interface components {
              */
             numeric_reference?: string;
             /**
-             * @description **SPEI name or code** of the sending bank. The SPEI code has 4 or 5 digits; 3 digits are the CLABE prefix, not the code. When it is missing or incorrect, the tracking key may provide it. If it still cannot be resolved, the response is an HTTP status `422`.
+             * @description **SPEI name or code** of the sending bank. The SPEI code has 4 or 5 digits; the 3-digit short code, the CLABE prefix, is also accepted (for example, `137` is `40137`). When it is missing or incorrect, the tracking key may provide it. If it still cannot be resolved, the response is an HTTP status `422`.
              * @example BANCO NACIONAL DE MEXICO
              */
             sender_bank?: string;
             /**
-             * @description **SPEI name / code** of the receiving bank. The SPEI code has 4 or 5 digits; 3 digits are the CLABE prefix, not the code. Optional when the bank can be identified from `beneficiary_account`. If it cannot be resolved, the response is HTTP status `422`.
+             * @description **SPEI name / code** of the receiving bank. The SPEI code has 4 or 5 digits; the 3-digit short code, the CLABE prefix, is also accepted (for example, `137` is `40137`). Optional when the bank can be identified from `beneficiary_account`. If it cannot be resolved, the response is HTTP status `422`.
              * @example BBVA MEXICO
              */
             receiver_bank?: string;
@@ -3738,7 +3960,8 @@ export interface components {
                  *     `clave_embedded_date`: another date in the key; `cutoff_18h`:
                  *     near the 18:00 cutoff; `dia_operacion`: operation date on the
                  *     receipt; `future_date`: next business day on the receipt;
-                 *     `date_retry`: no usable date.
+                 *     `date_retry`: no usable date, or the payment did not show up with
+                 *     the sent one.
                  *
                  *     Twins: `_send_date` and `tracking_key_status`.
                  */
@@ -3958,12 +4181,12 @@ export interface components {
              */
             candidate_accounts?: string[];
             /**
-             * @description **SPEI name or code** of the sending bank, to correct the one read from the receipt. It accepts a code of 4 or 5 digits, e.g. `40012`, or the name, e.g. `BANCO NACIONAL DE MEXICO`. When it cannot be resolved, the response is `422`.
+             * @description **SPEI name or code** of the sending bank, to correct the one read from the receipt. It accepts a code of 4 or 5 digits, e.g. `40012`, the 3-digit CLABE prefix, e.g. `012`, or the name, e.g. `BANCO NACIONAL DE MEXICO`. When it cannot be resolved, the response is `422`.
              * @example 40012
              */
             sender_bank?: string;
             /**
-             * @description **SPEI name or code** of the receiving bank, to correct the one read from the receipt. It accepts a code of 4 or 5 digits, e.g. `40002`, or the name, e.g. `BBVA MEXICO`. When it cannot be resolved, the response is `422`.
+             * @description **SPEI name or code** of the receiving bank, to correct the one read from the receipt. It accepts a code of 4 or 5 digits, e.g. `40002`, the 3-digit CLABE prefix, e.g. `002`, or the name, e.g. `BBVA MEXICO`. When it cannot be resolved, the response is `422`.
              * @example 40002
              */
             receiver_bank?: string;
@@ -7769,7 +7992,7 @@ export interface components {
     };
     responses: {
         /**
-         * @description Rate limit exceeded (`rate_limit_exceeded`: wait a few seconds).
+         * @description Request limit exceeded (`rate_limit_exceeded`). The `Retry-After` header and `meta.retry_after` indicate the number of seconds to wait before retrying.
          * @example {
          *       "errors": [
          *         {
@@ -7782,13 +8005,13 @@ export interface components {
          */
         RateLimited: {
             headers: {
-                /** @description Seconds to wait before retrying. Matches the endpoint's rate-limit window (typically 60s for list endpoints, 1-5s for in-flight idempotent operations). */
+                /** @description Seconds to wait before retrying. The same value is in `meta.retry_after`. */
                 "Retry-After"?: number;
-                /** @description Configured request cap for this bucket. It is emitted on every 429 and, on the authenticated API, also on successful responses, where it is the per-key cap of the account plan. */
+                /** @description Request cap of the window that was exhausted. On the successful responses of the authenticated API it is the per-account cap of the plan, or the credential cap when it is the narrower one. */
                 "X-RateLimit-Limit"?: number;
-                /** @description Requests remaining in the current window. Always 0 at the moment of the 429; on a successful response of the authenticated API it is what is left of the per-key cap. */
+                /** @description Requests remaining in the current window. It is 0 on the 429; on a successful response of the authenticated API it is what is left of the cap. */
                 "X-RateLimit-Remaining"?: number;
-                /** @description Absolute Unix epoch (seconds) when the window resets. Emitted on every 429, alongside Retry-After, and on successful responses of the authenticated API. */
+                /** @description Absolute instant, in Unix seconds, when the window resets. It accompanies `Retry-After` on the 429 and is also present on successful responses of the authenticated API. */
                 "X-RateLimit-Reset"?: number;
                 [name: string]: unknown;
             };
@@ -7806,7 +8029,12 @@ export interface components {
                  *       ],
                  *       "meta": {
                  *         "version": "1.51.0",
+                 *         "api_version": "v1",
                  *         "request_id": "f7a8b9c0d1e22e1d0c9b8a7f",
+                 *         "datetime": {
+                 *           "timezone": "UTC",
+                 *           "format": "ISO 8601"
+                 *         },
                  *         "retry_after": 45
                  *       }
                  *     }
@@ -7815,17 +8043,30 @@ export interface components {
             };
         };
         /**
-         * @description Authentication is required or the provided credentials are invalid.
+         * @description Authentication is missing (`unauthorized`) or the credential is not
+         *     valid, with each credential's own code (e.g. `invalid_api_key` or
+         *     `invalid_access_token`).
+         *
+         *     With no credential there is no challenge header. With an unknown,
+         *     expired or revoked API key or access token, the response carries
+         *     `WWW-Authenticate`.
+         *
+         *     An origin-verification failure on a console mutation is also `401`
+         *     (`csrf_missing` or `csrf_mismatch`), not `403`.
          * @example {
          *       "errors": [
          *         {
-         *           "detail": "This request requires authentication."
+         *           "detail": "This request requires authentication.",
+         *           "hint": "Include your API key in the request.",
+         *           "docs_url": "https://docs.veriko.mx/en/concepts/errors-taxonomy#unauthorized"
          *         }
          *       ]
          *     }
          */
         Unauthorized: {
             headers: {
+                /** @description `Bearer error="invalid_token"` when the request carried a Bearer credential that was not accepted; it may carry `error_description` with the reason. It is not emitted with no credential, or with a console session. */
+                "WWW-Authenticate"?: string;
                 [name: string]: unknown;
             };
             content: {
@@ -7835,12 +8076,19 @@ export interface components {
                  *         {
                  *           "status": "401",
                  *           "code": "unauthorized",
-                 *           "detail": "La petición necesita autenticación."
+                 *           "detail": "La petición necesita autenticación.",
+                 *           "hint": "Incluye tu clave de API en la petición.",
+                 *           "docs_url": "https://docs.veriko.mx/es/concepts/errors-taxonomy#unauthorized"
                  *         }
                  *       ],
                  *       "meta": {
-                 *         "version": "1.51.0",
-                 *         "request_id": "c4d5e6f7a8b99b8a7f6e5d4c"
+                 *         "version": "1.415.1",
+                 *         "api_version": "v1",
+                 *         "request_id": "c4d5e6f7a8b99b8a7f6e5d4c",
+                 *         "datetime": {
+                 *           "timezone": "UTC",
+                 *           "format": "ISO 8601"
+                 *         }
                  *       }
                  *     }
                  */
@@ -7848,17 +8096,36 @@ export interface components {
             };
         };
         /**
-         * @description Insufficient permissions. Also `email_verification_required`: the account's email cannot receive mail and, until it is fixed or verified, only reading the profile, fixing the email, and logging out are allowed.
+         * @description Insufficient permissions (`permission_denied`).
+         *
+         *     Also `email_verification_required`: the account's unverified email
+         *     cannot receive mail. Until it is fixed or verified, only the account
+         *     profile and status routes, the notices and the notification counter
+         *     stay open.
+         *
+         *     Reauthentication, viewing and accepting legal documents, email
+         *     correction and verification, logging out, and deleting the account
+         *     also stay open. The response carries `meta.email_verification` with
+         *     the stage and the reason.
          * @example {
          *       "errors": [
          *         {
-         *           "detail": "You do not have permission to access this resource."
+         *           "detail": "You do not have permission for this action in this scope."
          *         }
          *       ]
          *     }
          */
         Forbidden: {
             headers: {
+                /**
+                 * @description Only when the request authenticated with an API key or access token and the
+                 *     permission is missing:
+                 *
+                 *     `Bearer error="insufficient_scope"` and, when known, `scope` with the missing
+                 *     permission, which also travels in `meta.required_permission`. It is not emitted
+                 *     for a console session.
+                 */
+                "WWW-Authenticate"?: string;
                 [name: string]: unknown;
             };
             content: {
@@ -7868,12 +8135,17 @@ export interface components {
                  *         {
                  *           "status": "403",
                  *           "code": "permission_denied",
-                 *           "detail": "No tienes permiso para acceder a este recurso."
+                 *           "detail": "No tienes permiso para esta acción en este ámbito."
                  *         }
                  *       ],
                  *       "meta": {
-                 *         "version": "1.51.0",
-                 *         "request_id": "d5e6f7a8b9c00c9b8a7f6e5d"
+                 *         "version": "1.415.1",
+                 *         "api_version": "v1",
+                 *         "request_id": "d5e6f7a8b9c00c9b8a7f6e5d",
+                 *         "datetime": {
+                 *           "timezone": "UTC",
+                 *           "format": "ISO 8601"
+                 *         }
                  *       }
                  *     }
                  */
@@ -7881,11 +8153,13 @@ export interface components {
             };
         };
         /**
-         * @description The request body exceeds the maximum accepted size (`body_too_large`).
+         * @description The request body exceeds the maximum size for the route (`body_too_large`). The `detail` names that maximum, which varies by route family.
          * @example {
          *       "errors": [
          *         {
-         *           "detail": "The body exceeds the 1 MB maximum."
+         *           "detail": "The body exceeds the 1 MB maximum.",
+         *           "hint": "Send a smaller file.",
+         *           "docs_url": "https://docs.veriko.mx/en/concepts/errors-taxonomy#body_too_large"
          *         }
          *       ]
          *     }
@@ -7901,12 +8175,19 @@ export interface components {
                  *         {
                  *           "status": "413",
                  *           "code": "body_too_large",
-                 *           "detail": "El cuerpo supera el máximo de 1 MB."
+                 *           "detail": "El cuerpo supera el máximo de 1 MB.",
+                 *           "hint": "Envía un archivo más ligero.",
+                 *           "docs_url": "https://docs.veriko.mx/es/concepts/errors-taxonomy#body_too_large"
                  *         }
                  *       ],
                  *       "meta": {
                  *         "version": "1.51.0",
-                 *         "request_id": "1a2b3c4d5e6ff6e5d4c3b2a1"
+                 *         "api_version": "v1",
+                 *         "request_id": "1a2b3c4d5e6ff6e5d4c3b2a1",
+                 *         "datetime": {
+                 *           "timezone": "UTC",
+                 *           "format": "ISO 8601"
+                 *         }
                  *       }
                  *     }
                  */
@@ -7914,18 +8195,19 @@ export interface components {
             };
         };
         /**
-         * @description A request with the same `Idempotency-Key` is still being processed. The client must retry after the number of seconds indicated by the `Retry-After` header.
+         * @description A request with the same `Idempotency-Key` is still being processed for the same organization and endpoint. The `Retry-After` header and `meta.retry_after` indicate the number of seconds to wait before retrying with the same key.
          * @example {
          *       "errors": [
          *         {
-         *           "detail": "A request with this Idempotency-Key is still being processed."
+         *           "detail": "A request with this Idempotency-Key is still being processed.",
+         *           "docs_url": "https://docs.veriko.mx/en/concepts/errors-taxonomy#idempotency_key_in_progress"
          *         }
          *       ]
          *     }
          */
         IdempotencyKeyInProgress: {
             headers: {
-                /** @description Seconds to wait before retrying */
+                /** @description Seconds to wait before retrying with the same key. */
                 "Retry-After"?: number;
                 [name: string]: unknown;
             };
@@ -7936,25 +8218,63 @@ export interface components {
                  *         {
                  *           "status": "409",
                  *           "code": "idempotency_key_in_progress",
-                 *           "detail": "Ya hay una solicitud en curso con esta Idempotency-Key."
+                 *           "detail": "Ya hay una solicitud en curso con esta Idempotency-Key.",
+                 *           "docs_url": "https://docs.veriko.mx/es/concepts/errors-taxonomy#idempotency_key_in_progress"
                  *         }
                  *       ],
                  *       "meta": {
                  *         "version": "1.51.0",
-                 *         "request_id": "2b3c4d5e6f7aa7f6e5d4c3b2"
+                 *         "retry_after": 2,
+                 *         "api_version": "v1",
+                 *         "request_id": "2b3c4d5e6f7aa7f6e5d4c3b2",
+                 *         "datetime": {
+                 *           "timezone": "UTC",
+                 *           "format": "ISO 8601"
+                 *         }
                  *       }
                  *     }
                  */
-                "application/json": components["schemas"]["ErrorResponse"];
+                "application/json": components["schemas"]["RetryAfterError"];
             };
         };
-        /** @description The resource does not exist or is not visible to the client */
+        /**
+         * @description The resource does not exist or is not visible to the credential asking for it (`not_found`).
+         * @example {
+         *       "errors": [
+         *         {
+         *           "detail": "We could not find what you requested.",
+         *           "docs_url": "https://docs.veriko.mx/en/concepts/errors-taxonomy#not_found"
+         *         }
+         *       ]
+         *     }
+         */
         NotFound: {
             headers: {
                 [name: string]: unknown;
             };
             content: {
-                "application/json": components["schemas"]["Error"];
+                /**
+                 * @example {
+                 *       "errors": [
+                 *         {
+                 *           "status": "404",
+                 *           "code": "not_found",
+                 *           "detail": "No encontramos lo que pediste.",
+                 *           "docs_url": "https://docs.veriko.mx/es/concepts/errors-taxonomy#not_found"
+                 *         }
+                 *       ],
+                 *       "meta": {
+                 *         "version": "1.415.1",
+                 *         "api_version": "v1",
+                 *         "request_id": "c4d5e6f7a8b99b8a7f6e5d4c",
+                 *         "datetime": {
+                 *           "timezone": "UTC",
+                 *           "format": "ISO 8601"
+                 *         }
+                 *       }
+                 *     }
+                 */
+                "application/json": components["schemas"]["ErrorResponse"];
             };
         };
         /** @description Validation enqueued. Poll `GET /v1/validations/{id}` until one of the terminal statuses (`valid`, `not_found`, `cep_unavailable`, `invalid`, `returned`, `failed`, `error`). `meta.next_poll_after_seconds` hints the recommended first-poll interval. Without `?async=1`, this response arrives when the Banxico query takes longer than 45 seconds, with `meta.async_reason` set to `sync_deadline`. */
@@ -8031,7 +8351,15 @@ export interface components {
             };
         };
         /**
-         * @description The request does not declare a supported `Content-Type` (`unsupported_media_type`): POST and PUT operations with a body accept `application/json` or `multipart/form-data`. Each operation documents its exceptions.
+         * @description The `POST` or `PUT` request does not declare a supported
+         *     `Content-Type` (`unsupported_media_type`): `application/json` or
+         *     `multipart/form-data` is accepted.
+         *
+         *     Each operation documents its exceptions (authorization form, raw email, and
+         *     CI delivery).
+         *
+         *     The emitted `detail` says "must be JSON" even though
+         *     `multipart/form-data` is also accepted.
          * @example {
          *       "errors": [
          *         {
@@ -8055,7 +8383,7 @@ export interface components {
                  *         }
                  *       ],
                  *       "meta": {
-                 *         "version": "1.273.1"
+                 *         "version": "1.415.1"
                  *       }
                  *     }
                  */
@@ -8064,15 +8392,56 @@ export interface components {
         };
     };
     parameters: {
-        /** @description Optional client-generated key (Stripe-style) that guarantees the request is processed **exactly once** within a 24-hour TTL. The scope is `(user_id, endpoint, key)`. Retries with the same key and the same body return the byte-for-byte cached response with the `Idempotent-Replayed: true` header, without consuming rate-limit quota, without re-firing webhooks, and without creating a new `validations` row. Same key with a different body → 422 `idempotency_key_reused`. Same key with an in-flight request → 409 `idempotency_key_in_progress`. `5xx`, `429`, `408`, `401` and `403` responses are not cached (retries with the same key are processed for real); the other `4xx` responses (`400`, `404`, `409`, `422`) are cached and replayed. Format: 1–255 characters, alphanumeric + `_` + `-`. */
+        /**
+         * @description Optional key, 1 to 255 alphanumeric characters, `_` or `-`. It
+         *     guarantees the request is processed **exactly once** within a 24-hour
+         *     TTL, scoped to the active organization, the endpoint and the key.
+         *
+         *     A retry with the same key and the same body returns the stored
+         *     response with `Idempotent-Replayed: true`, without running the
+         *     operation again or re-firing webhooks.
+         *
+         *     The same key with a different body responds `422`
+         *     `idempotency_key_reused`; with a request in flight, `409`
+         *     `idempotency_key_in_progress`; with an invalid format, `400`
+         *     `invalid_idempotency_key`.
+         *
+         *     `5xx`, `429`, `408`, `401` and `403` responses are not stored: the
+         *     retry is processed for real. The other `4xx` responses from the
+         *     operation (`400`, `404`, `409`, `422`, among others) are stored and
+         *     replayed.
+         */
         IdempotencyKeyHeader: string;
-        /** @description Read-only pass to view a validation detail as its owner sees it, issued from the administration panel. The API answers what it would answer to the owner, only on reads (`GET`/`HEAD`) of the detail routes; any write is rejected with `403` `view_as_read_only`. A pass from another session or an expired one responds `401` (`view_as_invalid`, `view_as_expired`); without the permission it responds `403` (`view_as_forbidden`); a route outside the list responds `403` (`view_as_route_not_allowed`). */
+        /**
+         * @description Read-only pass, valid for 30 minutes, to view a validation detail as
+         *     its owner sees it, issued from the administration panel.
+         *
+         *     The API answers as it would answer the owner, only on reads
+         *     (`GET`/`HEAD`) of the detail and the reads that accompany it.
+         *
+         *     Any write is rejected with `403` `view_as_read_only`. With an API key
+         *     or a token, presenting the pass responds `403`
+         *     `view_as_session_only`: the pass is only valid with the session.
+         *
+         *     An invalid pass, or one from another person, another session or
+         *     expired, responds `401` (`view_as_invalid`, `view_as_expired`);
+         *     without the permission it responds `403` (`view_as_forbidden`).
+         *
+         *     A route outside the list, or another validation's detail, responds
+         *     `403` (`view_as_route_not_allowed`).
+         */
         ViewAsHeader: string;
         /** @description When `1`/`true`/`yes`, the validation is queued and the server responds 202 immediately with a `validation_id`; the client polls `GET /v1/validations/{id}` until the terminal state. Without the flag or with `0`, the response is synchronous and returns the final result in the same POST. */
         AsyncQueryParam: "0" | "1" | "true" | "false" | "yes";
         /** @description Validation UUID. */
         ValidationId: string;
-        /** @description **ETag** received in a previous response, sent as is (weak `W/"…"` on a validation, strong on the public catalogs). If the resource has not changed, the server responds `304 Not Modified` (no body) and avoids sending the data again. */
+        /**
+         * @description **ETag** received in a previous response, sent as is, with the quotes and with the weak `W/` prefix
+         *     when it carries one.
+         *
+         *     If it matches the resource's current ETag, the response is `304 Not Modified`, with no body, and the
+         *     data is not sent again.
+         */
         IfNoneMatchHeader: string;
         /** @description Classic delivery signature: `sha256=` followed by the HMAC-SHA256, in hexadecimal, of the body exactly as received, computed with the endpoint secret. Compare it in constant time. */
         WebhookSignatureHeader: string;
@@ -8097,7 +8466,24 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description Read-only pass to view a validation detail as its owner sees it, issued from the administration panel. The API answers what it would answer to the owner, only on reads (`GET`/`HEAD`) of the detail routes; any write is rejected with `403` `view_as_read_only`. A pass from another session or an expired one responds `401` (`view_as_invalid`, `view_as_expired`); without the permission it responds `403` (`view_as_forbidden`); a route outside the list responds `403` (`view_as_route_not_allowed`). */
+                /**
+                 * @description Read-only pass, valid for 30 minutes, to view a validation detail as
+                 *     its owner sees it, issued from the administration panel.
+                 *
+                 *     The API answers as it would answer the owner, only on reads
+                 *     (`GET`/`HEAD`) of the detail and the reads that accompany it.
+                 *
+                 *     Any write is rejected with `403` `view_as_read_only`. With an API key
+                 *     or a token, presenting the pass responds `403`
+                 *     `view_as_session_only`: the pass is only valid with the session.
+                 *
+                 *     An invalid pass, or one from another person, another session or
+                 *     expired, responds `401` (`view_as_invalid`, `view_as_expired`);
+                 *     without the permission it responds `403` (`view_as_forbidden`).
+                 *
+                 *     A route outside the list, or another validation's detail, responds
+                 *     `403` (`view_as_route_not_allowed`).
+                 */
                 "X-View-As"?: components["parameters"]["ViewAsHeader"];
             };
             path?: never;
@@ -8133,7 +8519,25 @@ export interface operations {
                 async?: components["parameters"]["AsyncQueryParam"];
             };
             header?: {
-                /** @description Optional client-generated key (Stripe-style) that guarantees the request is processed **exactly once** within a 24-hour TTL. The scope is `(user_id, endpoint, key)`. Retries with the same key and the same body return the byte-for-byte cached response with the `Idempotent-Replayed: true` header, without consuming rate-limit quota, without re-firing webhooks, and without creating a new `validations` row. Same key with a different body → 422 `idempotency_key_reused`. Same key with an in-flight request → 409 `idempotency_key_in_progress`. `5xx`, `429`, `408`, `401` and `403` responses are not cached (retries with the same key are processed for real); the other `4xx` responses (`400`, `404`, `409`, `422`) are cached and replayed. Format: 1–255 characters, alphanumeric + `_` + `-`. */
+                /**
+                 * @description Optional key, 1 to 255 alphanumeric characters, `_` or `-`. It
+                 *     guarantees the request is processed **exactly once** within a 24-hour
+                 *     TTL, scoped to the active organization, the endpoint and the key.
+                 *
+                 *     A retry with the same key and the same body returns the stored
+                 *     response with `Idempotent-Replayed: true`, without running the
+                 *     operation again or re-firing webhooks.
+                 *
+                 *     The same key with a different body responds `422`
+                 *     `idempotency_key_reused`; with a request in flight, `409`
+                 *     `idempotency_key_in_progress`; with an invalid format, `400`
+                 *     `invalid_idempotency_key`.
+                 *
+                 *     `5xx`, `429`, `408`, `401` and `403` responses are not stored: the
+                 *     retry is processed for real. The other `4xx` responses from the
+                 *     operation (`400`, `404`, `409`, `422`, among others) are stored and
+                 *     replayed.
+                 */
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKeyHeader"];
             };
             path?: never;
@@ -8277,7 +8681,25 @@ export interface operations {
                 async?: components["parameters"]["AsyncQueryParam"];
             };
             header?: {
-                /** @description Optional client-generated key (Stripe-style) that guarantees the request is processed **exactly once** within a 24-hour TTL. The scope is `(user_id, endpoint, key)`. Retries with the same key and the same body return the byte-for-byte cached response with the `Idempotent-Replayed: true` header, without consuming rate-limit quota, without re-firing webhooks, and without creating a new `validations` row. Same key with a different body → 422 `idempotency_key_reused`. Same key with an in-flight request → 409 `idempotency_key_in_progress`. `5xx`, `429`, `408`, `401` and `403` responses are not cached (retries with the same key are processed for real); the other `4xx` responses (`400`, `404`, `409`, `422`) are cached and replayed. Format: 1–255 characters, alphanumeric + `_` + `-`. */
+                /**
+                 * @description Optional key, 1 to 255 alphanumeric characters, `_` or `-`. It
+                 *     guarantees the request is processed **exactly once** within a 24-hour
+                 *     TTL, scoped to the active organization, the endpoint and the key.
+                 *
+                 *     A retry with the same key and the same body returns the stored
+                 *     response with `Idempotent-Replayed: true`, without running the
+                 *     operation again or re-firing webhooks.
+                 *
+                 *     The same key with a different body responds `422`
+                 *     `idempotency_key_reused`; with a request in flight, `409`
+                 *     `idempotency_key_in_progress`; with an invalid format, `400`
+                 *     `invalid_idempotency_key`.
+                 *
+                 *     `5xx`, `429`, `408`, `401` and `403` responses are not stored: the
+                 *     retry is processed for real. The other `4xx` responses from the
+                 *     operation (`400`, `404`, `409`, `422`, among others) are stored and
+                 *     replayed.
+                 */
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKeyHeader"];
             };
             path?: never;
@@ -8744,9 +9166,32 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description **ETag** received in a previous response, sent as is (weak `W/"…"` on a validation, strong on the public catalogs). If the resource has not changed, the server responds `304 Not Modified` (no body) and avoids sending the data again. */
+                /**
+                 * @description **ETag** received in a previous response, sent as is, with the quotes and with the weak `W/` prefix
+                 *     when it carries one.
+                 *
+                 *     If it matches the resource's current ETag, the response is `304 Not Modified`, with no body, and the
+                 *     data is not sent again.
+                 */
                 "If-None-Match"?: components["parameters"]["IfNoneMatchHeader"];
-                /** @description Read-only pass to view a validation detail as its owner sees it, issued from the administration panel. The API answers what it would answer to the owner, only on reads (`GET`/`HEAD`) of the detail routes; any write is rejected with `403` `view_as_read_only`. A pass from another session or an expired one responds `401` (`view_as_invalid`, `view_as_expired`); without the permission it responds `403` (`view_as_forbidden`); a route outside the list responds `403` (`view_as_route_not_allowed`). */
+                /**
+                 * @description Read-only pass, valid for 30 minutes, to view a validation detail as
+                 *     its owner sees it, issued from the administration panel.
+                 *
+                 *     The API answers as it would answer the owner, only on reads
+                 *     (`GET`/`HEAD`) of the detail and the reads that accompany it.
+                 *
+                 *     Any write is rejected with `403` `view_as_read_only`. With an API key
+                 *     or a token, presenting the pass responds `403`
+                 *     `view_as_session_only`: the pass is only valid with the session.
+                 *
+                 *     An invalid pass, or one from another person, another session or
+                 *     expired, responds `401` (`view_as_invalid`, `view_as_expired`);
+                 *     without the permission it responds `403` (`view_as_forbidden`).
+                 *
+                 *     A route outside the list, or another validation's detail, responds
+                 *     `403` (`view_as_route_not_allowed`).
+                 */
                 "X-View-As"?: components["parameters"]["ViewAsHeader"];
             };
             path: {
@@ -8967,7 +9412,24 @@ export interface operations {
                 format?: "xml" | "pdf";
             };
             header?: {
-                /** @description Read-only pass to view a validation detail as its owner sees it, issued from the administration panel. The API answers what it would answer to the owner, only on reads (`GET`/`HEAD`) of the detail routes; any write is rejected with `403` `view_as_read_only`. A pass from another session or an expired one responds `401` (`view_as_invalid`, `view_as_expired`); without the permission it responds `403` (`view_as_forbidden`); a route outside the list responds `403` (`view_as_route_not_allowed`). */
+                /**
+                 * @description Read-only pass, valid for 30 minutes, to view a validation detail as
+                 *     its owner sees it, issued from the administration panel.
+                 *
+                 *     The API answers as it would answer the owner, only on reads
+                 *     (`GET`/`HEAD`) of the detail and the reads that accompany it.
+                 *
+                 *     Any write is rejected with `403` `view_as_read_only`. With an API key
+                 *     or a token, presenting the pass responds `403`
+                 *     `view_as_session_only`: the pass is only valid with the session.
+                 *
+                 *     An invalid pass, or one from another person, another session or
+                 *     expired, responds `401` (`view_as_invalid`, `view_as_expired`);
+                 *     without the permission it responds `403` (`view_as_forbidden`).
+                 *
+                 *     A route outside the list, or another validation's detail, responds
+                 *     `403` (`view_as_route_not_allowed`).
+                 */
                 "X-View-As"?: components["parameters"]["ViewAsHeader"];
             };
             path: {
@@ -9102,7 +9564,25 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description Optional client-generated key (Stripe-style) that guarantees the request is processed **exactly once** within a 24-hour TTL. The scope is `(user_id, endpoint, key)`. Retries with the same key and the same body return the byte-for-byte cached response with the `Idempotent-Replayed: true` header, without consuming rate-limit quota, without re-firing webhooks, and without creating a new `validations` row. Same key with a different body → 422 `idempotency_key_reused`. Same key with an in-flight request → 409 `idempotency_key_in_progress`. `5xx`, `429`, `408`, `401` and `403` responses are not cached (retries with the same key are processed for real); the other `4xx` responses (`400`, `404`, `409`, `422`) are cached and replayed. Format: 1–255 characters, alphanumeric + `_` + `-`. */
+                /**
+                 * @description Optional key, 1 to 255 alphanumeric characters, `_` or `-`. It
+                 *     guarantees the request is processed **exactly once** within a 24-hour
+                 *     TTL, scoped to the active organization, the endpoint and the key.
+                 *
+                 *     A retry with the same key and the same body returns the stored
+                 *     response with `Idempotent-Replayed: true`, without running the
+                 *     operation again or re-firing webhooks.
+                 *
+                 *     The same key with a different body responds `422`
+                 *     `idempotency_key_reused`; with a request in flight, `409`
+                 *     `idempotency_key_in_progress`; with an invalid format, `400`
+                 *     `invalid_idempotency_key`.
+                 *
+                 *     `5xx`, `429`, `408`, `401` and `403` responses are not stored: the
+                 *     retry is processed for real. The other `4xx` responses from the
+                 *     operation (`400`, `404`, `409`, `422`, among others) are stored and
+                 *     replayed.
+                 */
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKeyHeader"];
             };
             path: {
@@ -9291,7 +9771,24 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description Read-only pass to view a validation detail as its owner sees it, issued from the administration panel. The API answers what it would answer to the owner, only on reads (`GET`/`HEAD`) of the detail routes; any write is rejected with `403` `view_as_read_only`. A pass from another session or an expired one responds `401` (`view_as_invalid`, `view_as_expired`); without the permission it responds `403` (`view_as_forbidden`); a route outside the list responds `403` (`view_as_route_not_allowed`). */
+                /**
+                 * @description Read-only pass, valid for 30 minutes, to view a validation detail as
+                 *     its owner sees it, issued from the administration panel.
+                 *
+                 *     The API answers as it would answer the owner, only on reads
+                 *     (`GET`/`HEAD`) of the detail and the reads that accompany it.
+                 *
+                 *     Any write is rejected with `403` `view_as_read_only`. With an API key
+                 *     or a token, presenting the pass responds `403`
+                 *     `view_as_session_only`: the pass is only valid with the session.
+                 *
+                 *     An invalid pass, or one from another person, another session or
+                 *     expired, responds `401` (`view_as_invalid`, `view_as_expired`);
+                 *     without the permission it responds `403` (`view_as_forbidden`).
+                 *
+                 *     A route outside the list, or another validation's detail, responds
+                 *     `403` (`view_as_route_not_allowed`).
+                 */
                 "X-View-As"?: components["parameters"]["ViewAsHeader"];
             };
             path: {
@@ -9411,7 +9908,24 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description Read-only pass to view a validation detail as its owner sees it, issued from the administration panel. The API answers what it would answer to the owner, only on reads (`GET`/`HEAD`) of the detail routes; any write is rejected with `403` `view_as_read_only`. A pass from another session or an expired one responds `401` (`view_as_invalid`, `view_as_expired`); without the permission it responds `403` (`view_as_forbidden`); a route outside the list responds `403` (`view_as_route_not_allowed`). */
+                /**
+                 * @description Read-only pass, valid for 30 minutes, to view a validation detail as
+                 *     its owner sees it, issued from the administration panel.
+                 *
+                 *     The API answers as it would answer the owner, only on reads
+                 *     (`GET`/`HEAD`) of the detail and the reads that accompany it.
+                 *
+                 *     Any write is rejected with `403` `view_as_read_only`. With an API key
+                 *     or a token, presenting the pass responds `403`
+                 *     `view_as_session_only`: the pass is only valid with the session.
+                 *
+                 *     An invalid pass, or one from another person, another session or
+                 *     expired, responds `401` (`view_as_invalid`, `view_as_expired`);
+                 *     without the permission it responds `403` (`view_as_forbidden`).
+                 *
+                 *     A route outside the list, or another validation's detail, responds
+                 *     `403` (`view_as_route_not_allowed`).
+                 */
                 "X-View-As"?: components["parameters"]["ViewAsHeader"];
             };
             path: {
@@ -9511,7 +10025,25 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description Optional client-generated key (Stripe-style) that guarantees the request is processed **exactly once** within a 24-hour TTL. The scope is `(user_id, endpoint, key)`. Retries with the same key and the same body return the byte-for-byte cached response with the `Idempotent-Replayed: true` header, without consuming rate-limit quota, without re-firing webhooks, and without creating a new `validations` row. Same key with a different body → 422 `idempotency_key_reused`. Same key with an in-flight request → 409 `idempotency_key_in_progress`. `5xx`, `429`, `408`, `401` and `403` responses are not cached (retries with the same key are processed for real); the other `4xx` responses (`400`, `404`, `409`, `422`) are cached and replayed. Format: 1–255 characters, alphanumeric + `_` + `-`. */
+                /**
+                 * @description Optional key, 1 to 255 alphanumeric characters, `_` or `-`. It
+                 *     guarantees the request is processed **exactly once** within a 24-hour
+                 *     TTL, scoped to the active organization, the endpoint and the key.
+                 *
+                 *     A retry with the same key and the same body returns the stored
+                 *     response with `Idempotent-Replayed: true`, without running the
+                 *     operation again or re-firing webhooks.
+                 *
+                 *     The same key with a different body responds `422`
+                 *     `idempotency_key_reused`; with a request in flight, `409`
+                 *     `idempotency_key_in_progress`; with an invalid format, `400`
+                 *     `invalid_idempotency_key`.
+                 *
+                 *     `5xx`, `429`, `408`, `401` and `403` responses are not stored: the
+                 *     retry is processed for real. The other `4xx` responses from the
+                 *     operation (`400`, `404`, `409`, `422`, among others) are stored and
+                 *     replayed.
+                 */
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKeyHeader"];
             };
             path: {
@@ -9616,7 +10148,25 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description Optional client-generated key (Stripe-style) that guarantees the request is processed **exactly once** within a 24-hour TTL. The scope is `(user_id, endpoint, key)`. Retries with the same key and the same body return the byte-for-byte cached response with the `Idempotent-Replayed: true` header, without consuming rate-limit quota, without re-firing webhooks, and without creating a new `validations` row. Same key with a different body → 422 `idempotency_key_reused`. Same key with an in-flight request → 409 `idempotency_key_in_progress`. `5xx`, `429`, `408`, `401` and `403` responses are not cached (retries with the same key are processed for real); the other `4xx` responses (`400`, `404`, `409`, `422`) are cached and replayed. Format: 1–255 characters, alphanumeric + `_` + `-`. */
+                /**
+                 * @description Optional key, 1 to 255 alphanumeric characters, `_` or `-`. It
+                 *     guarantees the request is processed **exactly once** within a 24-hour
+                 *     TTL, scoped to the active organization, the endpoint and the key.
+                 *
+                 *     A retry with the same key and the same body returns the stored
+                 *     response with `Idempotent-Replayed: true`, without running the
+                 *     operation again or re-firing webhooks.
+                 *
+                 *     The same key with a different body responds `422`
+                 *     `idempotency_key_reused`; with a request in flight, `409`
+                 *     `idempotency_key_in_progress`; with an invalid format, `400`
+                 *     `invalid_idempotency_key`.
+                 *
+                 *     `5xx`, `429`, `408`, `401` and `403` responses are not stored: the
+                 *     retry is processed for real. The other `4xx` responses from the
+                 *     operation (`400`, `404`, `409`, `422`, among others) are stored and
+                 *     replayed.
+                 */
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKeyHeader"];
             };
             path: {
@@ -10164,7 +10714,13 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description **ETag** received in a previous response, sent as is (weak `W/"…"` on a validation, strong on the public catalogs). If the resource has not changed, the server responds `304 Not Modified` (no body) and avoids sending the data again. */
+                /**
+                 * @description **ETag** received in a previous response, sent as is, with the quotes and with the weak `W/` prefix
+                 *     when it carries one.
+                 *
+                 *     If it matches the resource's current ETag, the response is `304 Not Modified`, with no body, and the
+                 *     data is not sent again.
+                 */
                 "If-None-Match"?: components["parameters"]["IfNoneMatchHeader"];
             };
             path?: never;
@@ -10273,7 +10829,13 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description **ETag** received in a previous response, sent as is (weak `W/"…"` on a validation, strong on the public catalogs). If the resource has not changed, the server responds `304 Not Modified` (no body) and avoids sending the data again. */
+                /**
+                 * @description **ETag** received in a previous response, sent as is, with the quotes and with the weak `W/` prefix
+                 *     when it carries one.
+                 *
+                 *     If it matches the resource's current ETag, the response is `304 Not Modified`, with no body, and the
+                 *     data is not sent again.
+                 */
                 "If-None-Match"?: components["parameters"]["IfNoneMatchHeader"];
             };
             path: {
@@ -11648,7 +12210,24 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description Read-only pass to view a validation detail as its owner sees it, issued from the administration panel. The API answers what it would answer to the owner, only on reads (`GET`/`HEAD`) of the detail routes; any write is rejected with `403` `view_as_read_only`. A pass from another session or an expired one responds `401` (`view_as_invalid`, `view_as_expired`); without the permission it responds `403` (`view_as_forbidden`); a route outside the list responds `403` (`view_as_route_not_allowed`). */
+                /**
+                 * @description Read-only pass, valid for 30 minutes, to view a validation detail as
+                 *     its owner sees it, issued from the administration panel.
+                 *
+                 *     The API answers as it would answer the owner, only on reads
+                 *     (`GET`/`HEAD`) of the detail and the reads that accompany it.
+                 *
+                 *     Any write is rejected with `403` `view_as_read_only`. With an API key
+                 *     or a token, presenting the pass responds `403`
+                 *     `view_as_session_only`: the pass is only valid with the session.
+                 *
+                 *     An invalid pass, or one from another person, another session or
+                 *     expired, responds `401` (`view_as_invalid`, `view_as_expired`);
+                 *     without the permission it responds `403` (`view_as_forbidden`).
+                 *
+                 *     A route outside the list, or another validation's detail, responds
+                 *     `403` (`view_as_route_not_allowed`).
+                 */
                 "X-View-As"?: components["parameters"]["ViewAsHeader"];
             };
             path?: never;
@@ -11673,7 +12252,25 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description Optional client-generated key (Stripe-style) that guarantees the request is processed **exactly once** within a 24-hour TTL. The scope is `(user_id, endpoint, key)`. Retries with the same key and the same body return the byte-for-byte cached response with the `Idempotent-Replayed: true` header, without consuming rate-limit quota, without re-firing webhooks, and without creating a new `validations` row. Same key with a different body → 422 `idempotency_key_reused`. Same key with an in-flight request → 409 `idempotency_key_in_progress`. `5xx`, `429`, `408`, `401` and `403` responses are not cached (retries with the same key are processed for real); the other `4xx` responses (`400`, `404`, `409`, `422`) are cached and replayed. Format: 1–255 characters, alphanumeric + `_` + `-`. */
+                /**
+                 * @description Optional key, 1 to 255 alphanumeric characters, `_` or `-`. It
+                 *     guarantees the request is processed **exactly once** within a 24-hour
+                 *     TTL, scoped to the active organization, the endpoint and the key.
+                 *
+                 *     A retry with the same key and the same body returns the stored
+                 *     response with `Idempotent-Replayed: true`, without running the
+                 *     operation again or re-firing webhooks.
+                 *
+                 *     The same key with a different body responds `422`
+                 *     `idempotency_key_reused`; with a request in flight, `409`
+                 *     `idempotency_key_in_progress`; with an invalid format, `400`
+                 *     `invalid_idempotency_key`.
+                 *
+                 *     `5xx`, `429`, `408`, `401` and `403` responses are not stored: the
+                 *     retry is processed for real. The other `4xx` responses from the
+                 *     operation (`400`, `404`, `409`, `422`, among others) are stored and
+                 *     replayed.
+                 */
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKeyHeader"];
             };
             path?: never;
@@ -13658,7 +14255,25 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description Optional client-generated key (Stripe-style) that guarantees the request is processed **exactly once** within a 24-hour TTL. The scope is `(user_id, endpoint, key)`. Retries with the same key and the same body return the byte-for-byte cached response with the `Idempotent-Replayed: true` header, without consuming rate-limit quota, without re-firing webhooks, and without creating a new `validations` row. Same key with a different body → 422 `idempotency_key_reused`. Same key with an in-flight request → 409 `idempotency_key_in_progress`. `5xx`, `429`, `408`, `401` and `403` responses are not cached (retries with the same key are processed for real); the other `4xx` responses (`400`, `404`, `409`, `422`) are cached and replayed. Format: 1–255 characters, alphanumeric + `_` + `-`. */
+                /**
+                 * @description Optional key, 1 to 255 alphanumeric characters, `_` or `-`. It
+                 *     guarantees the request is processed **exactly once** within a 24-hour
+                 *     TTL, scoped to the active organization, the endpoint and the key.
+                 *
+                 *     A retry with the same key and the same body returns the stored
+                 *     response with `Idempotent-Replayed: true`, without running the
+                 *     operation again or re-firing webhooks.
+                 *
+                 *     The same key with a different body responds `422`
+                 *     `idempotency_key_reused`; with a request in flight, `409`
+                 *     `idempotency_key_in_progress`; with an invalid format, `400`
+                 *     `invalid_idempotency_key`.
+                 *
+                 *     `5xx`, `429`, `408`, `401` and `403` responses are not stored: the
+                 *     retry is processed for real. The other `4xx` responses from the
+                 *     operation (`400`, `404`, `409`, `422`, among others) are stored and
+                 *     replayed.
+                 */
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKeyHeader"];
             };
             path?: never;
