@@ -248,6 +248,8 @@ export interface paths {
          *
          *     The record keeps its result and can reappear in `GET /v1/validations` with the `with_deleted` filter. Only the owning account can withdraw it.
          *
+         *     Any pending automatic retries are canceled when the next one is due: it is not checked again and no notice is sent.
+         *
          *     The record, the CEP, the extracted data, and the receipt file are kept. To delete them permanently, there is `POST /v1/validations/{id}/purge/prepare`, followed by `POST /v1/validations/{id}/purge/execute`.
          */
         delete: operations["deleteValidation"];
@@ -383,7 +385,7 @@ export interface paths {
          *
          *     A retry cycle can return `terminal_state="exhausted"` when the configured maximum number of retries is reached. It can also return `terminal_state="cancelled"` when the user cancels the validation's retries manually.
          *
-         *     In both cases the cycle can be reactivated up to three times; past that cap, the request is rejected with `422 reactivation_cap_exceeded`.
+         *     In both cases the cycle can be reactivated up to three times; past that cap, the request is rejected with `422 reactivation_cap_exceeded`. Changing the policy of a cycle that is still active also counts as a reactivation. The new cycle counts `attempts_completed` from zero and keeps the attempt history.
          *
          *     The full state of a validation is obtained with `GET /v1/validations/{id}`, and the caps are described in {% concept slug="retry-policy" %}the retry policy{% /concept %}.
          */
@@ -657,20 +659,16 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Export beneficiaries as CSV
-         * @description Downloads the beneficiary accounts of the authenticated account as a
-         *     file, under the same `with_archived` filter as `GET
-         *     /v1/beneficiaries`.
+         * Export the beneficiaries of the user account
+         * @description Downloads the beneficiary accounts of the authenticated account, newest first, under the list's `with_archived` filter.
          *
-         *     The download format is chosen with `?format` (`csv` by default,
-         *     `xlsx` as the alternative). The row cap is 100,000, and `?limit`
-         *     asks for fewer, never more.
+         *     The format is chosen with `format`: `csv` by default or `xlsx`. The cap is 100,000 rows and `limit` can only lower it.
          *
-         *     **Account numbers come out masked, except the CLABE:** a card is
-         *     exported as `4111 •••• •••• 1111` and a phone as `••••5678`; the
-         *     CLABE is exported in full. The criterion and the other masked
-         *     surfaces are covered in {% concept slug="pii-masking" %}data
-         *     masking{% /concept %}.
+         *     **Cards and phones come out masked; the CLABE, in full** ({% concept slug="pii-masking" %}data masking{% /concept %}).
+         *
+         *     In CSV, before the headers come the BOM mark, a block with issuer data, date and statement number, and a blank line. XLSX starts at the headers.
+         *
+         *     The date uses the downloader's profile time zone; the header names it.
          */
         get: operations["exportBeneficiaries"];
         put?: never;
@@ -690,44 +688,30 @@ export interface paths {
         };
         /**
          * List beneficiaries
-         * @description Returns {% concept slug="beneficiaries" %}the beneficiary accounts saved{% /concept %} under the authenticated account,
-         *     paginated server-side (`page`/`per_page`, capped at 100), with `meta.pagination` carrying the total. The list gathers the three types the API recognises: CLABE,
-         *     card, and phone (DiMo).
+         * @description Returns {% concept slug="beneficiaries" %}the beneficiary accounts saved{% /concept %} under the authenticated account, newest first.
          *
-         *     The `with_archived` parameter governs archived-account visibility and
-         *     accepts three states:
+         *     The response is paginated (`page`/`per_page`, at most 100 per page). `meta.pagination` carries the total and
+         *     `total_pages` is `0` when there are no records.
          *
-         *     - omitted or empty: active and archived, which is the default;
-         *     - `0`: active only;
-         *     - `1`: archived only.
+         *     `meta.plan_cap` carries only `max` and `current`. `with_archived` governs archived accounts: omitted, all;
+         *     `0`, active only; `1`, archived only.
          *
-         *     To resolve a single account without walking the list there is
-         *     `GET /v1/beneficiaries/lookup`; to register many at once from CSV or
-         *     XLS, `POST /v1/beneficiaries/imports`.
+         *     The `q`, `banks` and `date` filters apply on the server. `GET /v1/beneficiaries/lookup` resolves one specific account.
          */
         get: operations["listBeneficiaries"];
         put?: never;
         /**
          * Create a beneficiary
-         * @description Registers a new beneficiary account. The account type is auto-detected
-         *     from the number's length, and which fields the request sends follows from
-         *     it:
+         * @description Registers a beneficiary account. The type is detected from the length: CLABE (18 digits), card (16) or phone/DiMo (10).
          *
-         *     - CLABE (18 digits): `bank_code` is optional, derived from the prefix.
-         *     - Card (16 digits): `bank_code` is optional, derived from the BIN.
-         *     - Phone/DiMo (10 digits): `bank_code` is **mandatory** in the body, since
-         *       the number alone does not identify the banking institution.
+         *     For CLABE and card the bank is derived from the number and `bank_code` is ignored. For phone, `bank_code` is **mandatory**.
          *
-         *     If the account did not exist before, it is registered and the response
-         *     carries HTTP status `201`.
+         *     A new registration responds `201`. An already registered active account responds `422` with `beneficiary_already_registered`.
          *
-         *     Registering an account that is already active responds with HTTP status
-         *     `422`, with `beneficiary_already_registered` in the body.
+         *     An archived account is reactivated and responds `200` with `meta.reactivated=true`. Without `label` it keeps
+         *     the previous alias; with `label`, it replaces it.
          *
-         *     If it exists but is archived, the registration **reactivates** it and
-         *     responds with HTTP status `200`, with `meta.reactivated=true` in the body.
-         *     If the request carries no `label`, the reactivation keeps the alias the
-         *     account already had; if it carries one, it replaces it.
+         *     The bank of a new registration must be a current SPEI participant; otherwise it responds `422` with `bank_not_in_spei_catalog`.
          */
         post: operations["createBeneficiary"];
         delete?: never;
@@ -746,47 +730,30 @@ export interface paths {
         get?: never;
         /**
          * Update a beneficiary
-         * @description Updates an already registered beneficiary. The body accepts the JSON:API
-         *     envelope or a flat object, and what is sent determines the scope of the
-         *     change:
+         * @description Updates a registered beneficiary. The body accepts the JSON:API envelope or a flat object; only the fields present change.
          *
-         *     - `label` only: it is stored, leaving the account untouched.
-         *     - A new `account_number`: `account_type`, `bank_code` and
-         *       `bank_name` are derived again. If the new number is a
-         *       phone, the body must carry `bank_code`.
-         *     - `bank_code` only: it applies solely to a phone-type beneficiary. On a
-         *       CLABE or a card the bank is derived from the number, so the value sent
-         *       is discarded without an error; if it was the only field, the response
-         *       is `no_valid_fields`.
+         *     With `label` alone the alias is stored. With a new `account_number`, `account_type`, `bank_code` and `bank_name` are derived again.
          *
-         *     A body with no editable field responds with HTTP status `422`, with
-         *     `no_valid_fields` in the body.
+         *     Every phone in `account_number` requires `bank_code`, even the same number. On its own, `bank_code` applies only to a phone beneficiary.
          *
-         *     If the new `account_number` is already registered under the same user
-         *     account, active or archived, it responds with HTTP status `422`, with
-         *     `beneficiary_already_registered` in the body, and the beneficiary does
-         *     not change.
+         *     On CLABE and card a lone `bank_code` is discarded without an error; if it was the only field, it responds `422` with `no_valid_fields`.
          *
-         *     Changing the account to a card whose BIN is not in the directory,
-         *     carries no code, or carries one that is no longer current responds
-         *     with HTTP status `422`, with `bank_not_in_spei_catalog` in the body:
-         *     the resolved bank must be a SPEI participant.
+         *     If the new account is already registered, active or archived, it responds `422` with `beneficiary_already_registered` and nothing changes.
          */
         put: operations["updateBeneficiary"];
         post?: never;
         /**
          * Archive a beneficiary
-         * @description Archives the beneficiary account. The record is not deleted: it
-         *     leaves the active, visible list, and the historical validations
-         *     referencing it stay intact, so archiving a beneficiary does not
-         *     affect its validation history.
+         * @description Archives the beneficiary account. The record is not deleted: it stays
+         *     `inactive`, and the historical validations referencing it stay intact.
+         *
+         *     Archiving does not remove it from the list: `GET /v1/beneficiaries`
+         *     keeps returning it, except with `with_archived=0`. With
+         *     `with_archived=1`, only archived accounts are returned.
          *
          *     The operation is reversible. A later registration with the same
-         *     `account_number` reactivates the account and responds with HTTP
-         *     status `200`, with `meta.reactivated=true` in the body.
-         *
-         *     Archived beneficiaries are listed with `GET
-         *     /v1/beneficiaries?with_archived=1`.
+         *     `account_number` reactivates the account and responds `200`, with
+         *     `meta.reactivated=true`.
          */
         delete: operations["deleteBeneficiary"];
         options?: never;
@@ -803,20 +770,14 @@ export interface paths {
         };
         /**
          * Validate account structure (CLABE, card, or phone)
-         * @description Checks the structure of an account number. The account type is
-         *     detected from the length: CLABE (18 digits), card (16 digits),
-         *     phone/DiMo (10 digits).
+         * @description Checks the structure of an account number. The type is detected from the length: CLABE (18 digits), card (16) or phone/DiMo (10).
          *
-         *     The **CLABE check digit** or the **card's Luhn** is verified, and
-         *     the bank is resolved.
+         *     The CLABE control digit or the card Luhn is verified, and the bank is resolved.
          *
-         *     Responds with HTTP status `200` whenever `account` arrives. A
-         *     malformed number is not a request error but a result: it shows up as
-         *     `checksum_valid=false` or as `account_type='unknown'`, not as HTTP
-         *     status `422`.
+         *     It responds `200` whenever `account` arrives. A malformed number is a result (`checksum_valid=false` or
+         *     `account_type='unknown'`), not a `422` error.
          *
-         *     It does not consume {% concept slug="quotas-and-plans" %}plan
-         *     quota{% /concept %}.
+         *     No `id`: it is not a record. It does not consume {% concept slug="quotas-and-plans" %}plan quota{% /concept %}.
          */
         get: operations["validateAccount"];
         put?: never;
@@ -836,12 +797,11 @@ export interface paths {
         };
         /**
          * Look up account in own whitelist
-         * @description Looks up an exact account number within the beneficiary list of the
-         *     authenticated account. When it exists, the response carries the bank
-         *     details.
+         * @description Looks up an exact account number among the authenticated account's beneficiaries, archived ones included.
          *
-         *     The lookup is isolated per account: a number absent from one's own
-         *     list responds with HTTP status `404`.
+         *     When it exists, the response carries the bank details and the alias. No `id`: it is not a record, it is the lookup result.
+         *
+         *     The lookup is isolated per account: a number absent from the own list responds `404`, without revealing other lists.
          */
         get: operations["lookupBeneficiaryAccount"];
         put?: never;
@@ -861,17 +821,14 @@ export interface paths {
         };
         /**
          * Download bulk import template
-         * @description Returns a template file in the requested format, with the fixed headers
-         *     `label`, `account_number` and `bank_code` (the same fields as
-         *     `POST /v1/beneficiaries`) and example rows for CLABE, card and DiMo
-         *     phone.
-         *     Serves as a starting point for {% concept slug="bulk-imports" %}the
-         *     bulk import{% /concept %}.
+         * @description Returns the import template in the requested format (`csv` by default), with the fixed headers `label`, `account_number` and `bank_code`.
          *
-         *     The headers do not change with the language: the `Accept-Language`
-         *     header only picks the language of the example rows and the sheet name;
-         *     Spanish is served by default. On import, headers are matched
-         *     case-insensitively.
+         *     It carries example rows for CLABE, card and phone/DiMo. It serves as a starting point for
+         *     {% concept slug="bulk-imports" %}the bulk import{% /concept %}.
+         *
+         *     The headers do not change with the language. `Accept-Language` picks the language of the examples and the sheet; Spanish by default.
+         *
+         *     On import, headers are matched regardless of case, accents or separators.
          */
         get: operations["downloadBeneficiaryImportTemplate"];
         put?: never;
@@ -893,37 +850,18 @@ export interface paths {
         put?: never;
         /**
          * Start a bulk beneficiary import
-         * @description Uploads a file — CSV, XLS, XLSX, TXT, JSON, or PDF, up to 20 MB — and opens an
-         *     import job with it. XLSX/XLS sheets allow up to 10,000 rows and 64 columns.
-         *     XLSX formulas are read as text without evaluation. PDFs allow up to 50
-         *     pages and cap decoded streams at 8 MiB. The reading mode decides how much work the file does
-         *     and how much the server does:
+         * @description Uploads a CSV, XLS, XLSX, TXT, JSON or PDF (20 MiB max) and opens an import.
          *
-         *     - `template`: the file follows the canonical headers, obtained from
-         *       `/v1/beneficiaries/imports/template`. The bank is derived from the CLABE
-         *       prefix or the card BIN.
-         *     - `free`: any format. Accounts are extracted from the content, with a
-         *       language model stepping in when the file has no recognisable structure.
+         *     CSV, TXT, XLS and XLSX allow 10,000 lines, header included; beyond that, `failed` with `file_too_many_rows`.
+         *     XLS/XLSX: 64 columns, formulas as text. JSON: no row cap; PDF: 50 pages max.
          *
-         *     **The import persists nothing on its own.** It waits for an explicit
-         *     confirmation. The full sequence is four steps:
+         *     `template`: canonical headers; `free`: accounts from the content. If accounts are recognized in fewer than 3
+         *     of every 10 rows, or the file cannot be read (for example, a scanned PDF), it is sent in full, account numbers
+         *     included, to an external artificial intelligence provider.
          *
-         *     1. This call (`POST /v1/beneficiaries/imports`) returns the job identifier.
-         *     2. `GET /v1/beneficiaries/imports/{id}` reports progress until
-         *        `preview_ready` or `failed`.
-         *     3. `GET /v1/beneficiaries/imports/{id}/preview` shows the extracted rows,
-         *        and `PATCH /v1/beneficiaries/imports/{id}/rows/{row_id}` corrects the
-         *        ones that need it.
-         *     4. `POST /v1/beneficiaries/imports/{id}/commit` persists the result.
+         *     **Nothing is saved alone:** poll to `preview_ready`, review rows, commit to persist.
          *
-         *     The polling in step 2 and its cadence are described in
-         *     {% concept slug="async-validations" %}asynchronous operations{% /concept %}.
-         *
-         *     {% callout type="warning" %}
-         *     Only one job may be open at a time: a second upload while the previous one
-         *     is still alive responds with HTTP status `422`, with
-         *     `import_already_in_flight` in the body.
-         *     {% /callout %}
+         *     Only one open job; another upload: `422` with `import_already_in_flight`.
          */
         post: operations["createBeneficiaryImport"];
         delete?: never;
@@ -941,26 +879,25 @@ export interface paths {
         };
         /**
          * Get import job status
-         * @description Returns the status of an import job and its per-bucket counters:
-         *     `valid`, `correctable`, `fatal`, `duplicate_account` (summed in
-         *     `duplicate_count`) and `committed`/`skipped` after the commit.
+         * @description Returns the status of an import job and its per-group counters: `valid`, `correctable`, `fatal` and
+         *     `duplicate` (duplicate accounts only). A repeated alias stays `correctable`, with `alias_duplicate` and a
+         *     suffix.
          *
-         *     The endpoint accepts polling every \~2s until `status` is
-         *     `preview_ready`, `completed`, `failed` or `cancelled`.
+         *     After the commit, `committed_count` and `skipped_count` say how many rows were saved and how many were skipped.
+         *
+         *     It accepts polling every ~2 s until `status` is `preview_ready`, `completed`, `failed` or `cancelled`.
          */
         get: operations["getBeneficiaryImport"];
         put?: never;
         post?: never;
         /**
          * Cancel an import job
-         * @description Cancels an import job that has not been confirmed yet (`pending`,
-         *     `parsing` or `preview_ready`).
+         * @description Cancels an import job not yet committed, in `pending`, `parsing` or `preview_ready` status, and deletes the uploaded file.
          *
-         *     For jobs in terminal states (`completed`, `failed`, `cancelled`) or
-         *     already `committing` returns `404`.
+         *     For terminal states (`completed`, `failed`, `cancelled`) or a job already `committing` it responds `404`.
+         *     Cancelled during parsing, it stays `cancelled`.
          *
-         *     Accounts already persisted by a previous commit must be archived
-         *     individually with `DELETE /v1/beneficiaries/{id}`.
+         *     Accounts already persisted by a previous commit are archived individually with `DELETE /v1/beneficiaries/{id}`.
          */
         delete: operations["cancelBeneficiaryImport"];
         options?: never;
@@ -977,17 +914,13 @@ export interface paths {
         };
         /**
          * Preview extracted rows from import
-         * @description Returns the rows extracted from the file in an import job, paginated
-         *     and filterable by bucket.
+         * @description Returns the rows extracted from the file, in row order, paginated and filterable by group with `buckets`.
          *
-         *     It responds in any job state; before `preview_ready` the list is
-         *     empty.
+         *     It responds in any job state. Before `preview_ready` the list is empty; `meta.job` carries the job snapshot.
          *
          *     {% callout type="warning" %}
-         *     On this endpoint the CLABE, card and phone numbers are NOT masked.
-         *     The user who requested the import already holds that data, so there
-         *     is no reason to treat it under our {% concept slug="pii-masking"
-         *     %}data masking{% /concept %} policy.
+         *     **Accounts travel in full, unmasked.** They are data the account itself uploaded in the file and needs to
+         *     review and correct before committing.
          *     {% /callout %}
          */
         get: operations["getBeneficiaryImportPreview"];
@@ -1014,7 +947,10 @@ export interface paths {
          * @description Removes a row from an owned import job before confirmation.
          *
          *     The row is no longer part of the import job. The remaining counters and
-         *     duplicates are recalculated; previously saved accounts are unchanged.
+         *     duplicates are recalculated; previously saved accounts are unchanged. The
+         *     other rows keep their status and codes: only repeated rows are checked
+         *     again. An `id` or `row_id` that is not digits only responds `404` with
+         *     `not_found`.
          *
          *     {% callout type="info" %}
          *     Only accepts import jobs in `preview_ready` status. Other statuses
@@ -1027,29 +963,16 @@ export interface paths {
         head?: never;
         /**
          * Edit a preview row
-         * @description Allows a preview row to be corrected before the persistence of an
-         *     import job is confirmed. Accepts a JSON:API envelope or a flat
-         *     object. Every attribute is optional; only those present are
-         *     overwritten.
+         * @description Corrects a preview row before the import is committed. It accepts the JSON:API envelope or a flat object.
          *
-         *     Editable fields:
+         *     Every attribute is optional and only those present are overwritten: `parsed_account`, `parsed_label`,
+         *     `parsed_account_type`, `parsed_bank_code` and `parsed_bank_name`.
          *
-         *     - `parsed_account`
-         *     - `parsed_label`
-         *     - `parsed_account_type`
-         *     - `parsed_bank_code`
-         *     - `parsed_bank_name`
+         *     After saving the correction, the row is processed again: the type and bank are derived anew from the number
+         *     and the counters are updated. A non-participant bank on a phone responds `200` with the row `correctable`, not
+         *     `422`.
          *
-         *     After persisting the correction the server re-processes the row (it
-         *     re-derives the bank from the new CLABE prefix / BIN) so the import
-         *     counters and the preview's Bank column stay in sync without waiting
-         *     for the commit.
-         *
-         *     {% callout type="info" %}
-         *     Only valid while the import job is in `preview_ready` state — in
-         *     other states it responds with HTTP status `422`, with
-         *     `job_not_editable` in the body.
-         *     {% /callout %}
+         *     It only accepts jobs in `preview_ready`; in other states it responds `422` with `job_not_editable`.
          */
         patch: operations["patchBeneficiaryImportRow"];
         trace?: never;
@@ -1065,23 +988,16 @@ export interface paths {
         put?: never;
         /**
          * Confirm the bulk import
-         * @description Confirms an import job and triggers the persistence of its rows into
-         *     `GET /v1/beneficiaries`. The operation is asynchronous: the endpoint
-         *     responds with HTTP status `202` and the import moves to `committing`
-         *     while the worker processes the rows.
-         *     `GET /v1/beneficiaries/imports/{id}` accepts polling until the state is
-         *     `completed` or `failed`. Commit rules:
+         * @description Commits a job in `preview_ready` and triggers saving its rows. It responds `202` and the job moves to `committing`.
          *
-         *     - `valid` and `correctable` rows are persisted, with an alias suffix if
-         *       there was an alias collision. The exception is a phone number without a
-         *       valid bank (`bank_code_required_for_phone` or `invalid_bank_code`): it
-         *       is fixed by choosing the bank in the preview, and if it still has no
-         *       bank when you confirm it is not saved, becomes `fatal` with that same
-         *       code and counts in `skipped_count`.
-         *     - `fatal` and `duplicate_account` rows are skipped, except a
-         *       `duplicate_account` whose account is archived, which is reactivated.
-         *     - Previously archived accounts with the same number are reactivated
-         *       instead of duplicated.
+         *     `valid` and `correctable` rows are saved; a repeated alias stays `correctable`, with `alias_duplicate`, and is
+         *     saved with a suffix. `fatal` rows are skipped.
+         *
+         *     A `duplicate_account` row is skipped, unless the account is archived: then it is reactivated.
+         *
+         *     A phone still without a valid bank is not saved: it becomes `fatal` with its code and counts in `skipped_count`.
+         *
+         *     The status is polled with `GET /v1/beneficiaries/imports/{id}` until `completed` or `failed`.
          */
         post: operations["commitBeneficiaryImport"];
         delete?: never;
@@ -1343,18 +1259,17 @@ export interface paths {
         };
         /**
          * List webhook endpoints
-         * @description Returns the authenticated user's registered webhook endpoints, each with
-         *     its status, current data and the events it subscribes to.
+         * @description Returns the active organization's webhook endpoints, newest first,
+         *     with their status and subscribed events.
          *
-         *     The signing `secret` is not exposed here: it appears only once, in the
-         *     `POST /v1/webhooks` response when the endpoint is created.
+         *     The full `secret` is not here: `secret_hint` is. The secret is only
+         *     returned when the endpoint is created and when it is regenerated.
          *
-         *     It takes `page` and `per_page` (server-side pagination; `per_page` caps
-         *     at 100) and `q` (search by the endpoint's URL or description).
+         *     It takes `page` and `per_page` (at most 100) and `q` by URL or
+         *     description. With no records, `total_pages` is `0`.
          *
          *     {% callout type="info" %}
-         *     **Testing the endpoint and the connection:**\
-         *     To verify that a webhook endpoint is still reachable,
+         *     **Testing the connection:**\
          *     `POST /v1/webhooks/{id}/test` sends a synthetic delivery to the
          *     receiver.
          *
@@ -1365,21 +1280,21 @@ export interface paths {
         /**
          * Create a webhook endpoint
          * @description Registers an HTTPS endpoint for the subscribed events. The URL must
-         *     be public: `localhost` and private ranges are rejected.
+         *     resolve to a public address: `localhost` and private ranges are
+         *     rejected.
          *
-         *     It subscribes to `validation.*` events (verdicts and retries),
-         *     `validation.returned` (a `valid` that later moves to `returned`, in
-         *     addition to `validation.completed`), and `billing.*` events (only when
-         *     the subscription moves).
+         *     Events are `validation.*` and `billing.*`, from 1 to 10 without
+         *     repeats. The body takes the fields directly or under
+         *     `data.attributes`.
          *
-         *     Once the cap of registered endpoints is reached, creation responds with
-         *     an HTTP status `422` (with `webhook_limit_reached` in the body).
+         *     Cap: 5 endpoints per organization for customer accounts; once
+         *     reached, HTTP `422` (`webhook_limit_reached`).
          *
          *     {% callout type="warning" %}
          *     **Signing secret:**\
-         *     The `secret` verifies the `X-Webhook-Signature-Timestamped` signature
-         *     on every delivery; it is returned only in this response and cannot be
-         *     retrieved afterwards. Detail is in {% concept slug="webhooks-architecture" %}the webhooks architecture{% /concept %}.
+         *     The `secret` signs every delivery (`X-Webhook-Signature` and
+         *     `X-Webhook-Signature-Timestamped`) and is only returned in this
+         *     response and when regenerated. Detail is in {% concept slug="webhooks-architecture" %}the webhooks architecture{% /concept %}.
          *
          *     {% /callout %}
          */
@@ -1400,27 +1315,30 @@ export interface paths {
         get?: never;
         /**
          * Update a webhook endpoint
-         * @description Updates the receiving address, the subscribed events, or the status of an
-         *     already registered endpoint. Only what arrives in the body changes: an
-         *     absent field stays as it was, and a body with no editable field responds
-         *     with an HTTP `422` status (with `no_valid_fields` in the body).
+         * @description Updates the URL, events, description or status of a webhook endpoint.
+         *     Only what arrives in the body changes: `null` in `url`, `events` or
+         *     `status` changes nothing and in `description` it clears it.
          *
-         *     **The signing secret does not change here.** Changing the address leaves
-         *     the same secret on the new endpoint, so a receiver that already validated
-         *     signatures keeps validating them. To rotate it there is
+         *     A body with no editable field responds with an HTTP status `422`
+         *     (`no_valid_fields`). With `status=disabled` deliveries stop without
+         *     losing the history; with `status=active` they resume and the
+         *     consecutive-failure count resets.
+         *
+         *     {% callout type="warning" %}
+         *     **The signing secret does not change here.** To rotate it there is
          *     `POST /v1/webhooks/{id}/regenerate-secret`.
          *
-         *     Setting the status to `disabled` stops deliveries without losing the
-         *     history; that is the move while a downed receiver is being fixed, rather
-         *     than deleting the endpoint and creating it again.
+         *     {% /callout %}
          */
         put: operations["updateWebhook"];
         post?: never;
         /**
          * Delete a webhook endpoint
-         * @description Deletes the endpoint and **its entire delivery history**. Unlike almost
-         *     everything else in this API, there is no archiving here: the record is
-         *     gone and cannot be recovered.
+         * @description Deletes the webhook endpoint and **its entire delivery history**.
+         *     There is no archiving: the record is gone and cannot be recovered. An
+         *     identifier from another organization, or one that does not exist,
+         *     responds
+         *     with an HTTP status `404`.
          *
          *     To stop receiving deliveries without losing the history, the route is
          *     setting the status to `disabled` with `PUT /v1/webhooks/{id}`.
@@ -1442,19 +1360,20 @@ export interface paths {
         put?: never;
         /**
          * Send a test event to the webhook
-         * @description Sends a synthetic delivery to the endpoint to check the receiver is
-         *     standing. It is the natural next step after registering or updating an
-         *     endpoint: it confirms the receiver answers with an HTTP `2xx` status and
-         *     validates the body signature.
+         * @description Sends a synthetic `test` delivery to the receiver and returns the
+         *     result, even if the endpoint is `disabled` or `auto_disabled`. The
+         *     maximum wait is 10 seconds and redirects are not followed.
          *
-         *     **A failed test does not count against the endpoint.** The consecutive
-         *     failure counter that eventually disables it is not touched here, so
-         *     testing as often as needed does not bring the endpoint closer to
-         *     automatic disabling.
+         *     The URL is re-validated before sending: if it does not resolve or is
+         *     not public, the result carries `delivered=false` and no delivery is
+         *     left in the history. If it is sent, the delivery is recorded as
+         *     `test`.
          *
-         *     Before anything is sent, the address is re-checked. A name that does not
-         *     resolve, or an address pointing at the internal network, leaves the
-         *     result with `delivered=false` and the detail in `error`.
+         *     {% callout type="info" %}
+         *     **The test does not move the consecutive-failure count**, whether it
+         *     fails or succeeds.
+         *
+         *     {% /callout %}
          */
         post: operations["sendWebhookTest"];
         delete?: never;
@@ -1472,11 +1391,13 @@ export interface paths {
         };
         /**
          * List deliveries for an endpoint
-         * @description Returns the delivery attempts for a specific endpoint, from most recent
-         *     to oldest, paginated.
+         * @description Returns a webhook endpoint's deliveries, newest first, paginated.
          *
-         *     Each attempt carries the HTTP status code the receiver answered with, the
-         *     response time, and the truncated response body.
+         *     Each delivery carries the receiver's HTTP code, the response time and
+         *     the cut response body. `endpoint_url` is not here: that column only
+         *     appears on `GET /v1/webhooks/deliveries`.
+         *
+         *     With no records, `total_pages` is `0`. Deliveries are kept for 90 days.
          */
         get: operations["listWebhookDeliveries"];
         put?: never;
@@ -1496,8 +1417,18 @@ export interface paths {
         };
         /**
          * Export endpoint deliveries as CSV or XLSX
-         * @description Downloads up to 100,000 records of a specific webhook endpoint's delivery history.\
-         *     Download formats: `csv` or `xlsx`. The date column is in the downloader's profile time zone and the header names it.
+         * @description Downloads a webhook endpoint's delivery history, newest first, up to
+         *     100,000 rows.
+         *
+         *     Columns: event, status, HTTP code, time in milliseconds, attempt,
+         *     error and date in the profile time zone. The endpoint URL is not
+         *     included.
+         *
+         *     `format` chooses `csv` (the default) or `xlsx`; any other value is
+         *     served as `csv`, and `limit` can lower the cap.
+         *
+         *     In CSV, the BOM mark, a block with issuer details, date and statement number,
+         *     and a blank line precede the headers; XLSX starts at the headers.
          */
         get: operations["exportWebhookDeliveries"];
         put?: never;
@@ -1519,22 +1450,20 @@ export interface paths {
         put?: never;
         /**
          * Regenerate webhook signing secret
-         * @description Rotates the secret used to sign this endpoint's delivery bodies. The new
-         *     secret travels **exactly once**, in this response, and there is no way to
-         *     read it again.
+         * @description Rotates the secret that signs a webhook endpoint's deliveries. The
+         *     new secret is only returned in this response.
          *
-         *     For the next **24 hours**, every delivery also carries the signature
-         *     made with the previous secret in the `X-Webhook-Signature-Old` header
-         *     (same format as `X-Webhook-Signature-Timestamped`). Queued or retrying
-         *     deliveries are therefore not rejected while you update your receiver:
-         *     accept the current or the previous signature until the time in
+         *     For 24 hours every delivery also carries the previous secret's
+         *     signature in `X-Webhook-Signature-Old`, in the format of
+         *     `X-Webhook-Signature-Timestamped`, until
          *     `previous_secret_expires_at`.
          *
+         *     A second regeneration replaces that previous secret.
+         *
          *     {% callout type="warning" %}
-         *     **If the previous secret was exposed, do not wait for the grace
-         *     period**: send `{"immediate": true}` and the previous one stops signing
-         *     at once. A receiver that does not have the new secret yet will reject
-         *     the following deliveries until you configure it.
+         *     **If the secret was exposed:**\
+         *     With `immediate=true` the previous one stops signing at once and a
+         *     receiver without the new secret will reject deliveries.
          *
          *     {% /callout %}
          */
@@ -1554,11 +1483,15 @@ export interface paths {
         };
         /**
          * List deliveries across all endpoints
-         * @description Consolidated view of the authenticated user's webhook deliveries, across
-         *     all their endpoints at once.
+         * @description Returns the deliveries of every webhook endpoint in the active
+         *     organization, newest first. Deliveries are kept for 90 days.
          *
-         *     It takes a text search (`q`) and filters by endpoint, status, event type,
-         *     validation, HTTP code, date range, attempt number and response time.
+         *     It takes a text search (`q`) and filters by endpoint, status, event,
+         *     validation, HTTP code, dates, attempt and response time. An invalid
+         *     filter value is ignored.
+         *
+         *     Each delivery carries `endpoint_url`. With no records, `total_pages`
+         *     is `0`.
          */
         get: operations["listAllDeliveries"];
         put?: never;
@@ -1578,16 +1511,18 @@ export interface paths {
         };
         /**
          * Export all deliveries as CSV or XLSX
-         * @description Downloads the delivery history of **every** endpoint on the account as a
-         *     file, under the same filters and text search (`q`) as the list. The date column is in the downloader's profile time zone and the header names it.
+         * @description Downloads, newest first, the delivery history of the active
+         *     organization's endpoints, under the list filters; an invalid value is
+         *     ignored.
          *
-         *     {% concept slug="exports-and-formats" %}The format is
-         *     chosen{% /concept %} with `?format`: `csv` by default, `xlsx` as the
-         *     alternative — and the cap is 100,000 rows, which `?limit` can lower.
+         *     Columns: endpoint URL, event, status, HTTP code, time (ms), attempt,
+         *     error and date in the profile time zone.
          *
-         *     Exporting before deleting an endpoint is worth doing:
-         *     `DELETE /v1/webhooks/{id}` takes its history with it and there is no way
-         *     to recover it.
+         *     `format` is `csv` (the default) or `xlsx`; any other value is served
+         *     as `csv`. Cap: 100,000 rows, lowerable with `limit`.
+         *
+         *     In CSV, the BOM mark, a block with issuer details, date and statement number,
+         *     and a blank line precede the headers; XLSX starts at the headers.
          */
         get: operations["exportAllDeliveries"];
         put?: never;
@@ -2306,15 +2241,18 @@ export interface webhooks {
         put?: never;
         /**
          * Receive the validation.completed event
-         * @description Emitted when a validation ends with a Banxico verdict. `data.attributes.status` says which one: `valid`, `not_found`, `cep_unavailable`, `invalid` or `returned`. An operation that already arrives returned is delivered here with `status: returned`; the `validation.returned` event is the later transition.
+         * @description First verdict: `valid`, `not_found`, `cep_unavailable`, `invalid` or `returned`. With active retries it is not
+         *     repeated; the outcome arrives as `validation.retry.resolved` or `validation.retry.exhausted`.
          *
-         *     With a `valid` verdict, compare `banxico_confirmed.amount` and `banxico_confirmed.beneficiaryAccount` with your order before releasing merchandise or service: an image can show an amount different from the one Banxico confirmed.
+         *     With `valid`, `banxico_confirmed` prevails over the image. If the cycle closes by age or is canceled, the outcome is not sent.
          *
-         *     Each delivery is a `POST` request with a JSON body sent to the endpoint registered with `POST /v1/webhooks` when the event occurs and the endpoint is subscribed to it. This operation describes what your server receives, not an operation you can call.
+         *     JSON `POST` delivery, signed, to the active subscribed endpoint; not callable.
          *
-         *     Respond `2xx` as soon as you receive and validate the body, and process it afterwards: the receiver has 10 seconds in total, 5 of them to connect. A `5xx`, a network error or a timeout is retried up to 5 times, at 1 minute, 5 minutes, 30 minutes, 2 hours and 6 hours after the previous attempt. `408` and `429` are also retried; any other `4xx` is not. After 3 consecutive failures the endpoint moves to `auto_disabled`.
+         *     `2xx` confirms within 10 seconds per attempt (5 to connect); `408`, `429`, `3xx`, `5xx` or no response: 5
+         *     retries at 1, 5 and 30 minutes, 2 and 6 hours.
          *
-         *     Verify the signature before reading the content and deduplicate by `X-Veriko-Delivery-Id`. The detail is in {% concept slug="webhooks-architecture" %}the webhooks architecture{% /concept %}.
+         *     Any other `4xx` is not retried. Three straight first-attempt failures disable the endpoint (`auto_disabled`).
+         *     Deduplication: `X-Veriko-Delivery-Id`.
          */
         post: operations["receiveValidationCompletedWebhook"];
         delete?: never;
@@ -2334,13 +2272,15 @@ export interface webhooks {
         put?: never;
         /**
          * Receive the validation.failed event
-         * @description Emitted when a validation ends in `failed` because the request or its data did not pass verification. `data.attributes.error_code` and `error_message` say why, with the same code and text as `GET /v1/validations/{id}`.
+         * @description Emitted when a validation ends in `failed` because of the request or its data; `data.attributes.error_code` and `error_message` explain why.
          *
-         *     Each delivery is a `POST` request with a JSON body sent to the endpoint registered with `POST /v1/webhooks` when the event occurs and the endpoint is subscribed to it. This operation describes what your server receives, not an operation you can call.
+         *     JSON `POST` delivery to the active subscribed endpoint; it is not callable. The signature is verified before processing.
          *
-         *     Respond `2xx` as soon as you receive and validate the body, and process it afterwards: the receiver has 10 seconds in total, 5 of them to connect. A `5xx`, a network error or a timeout is retried up to 5 times, at 1 minute, 5 minutes, 30 minutes, 2 hours and 6 hours after the previous attempt. `408` and `429` are also retried; any other `4xx` is not. After 3 consecutive failures the endpoint moves to `auto_disabled`.
+         *     `2xx` confirms within 10 seconds per attempt (5 to connect). `408`, `429`, `3xx`, `5xx` or no response: 5
+         *     retries at 1, 5 and 30 minutes, 2 and 6 hours.
          *
-         *     Verify the signature before reading the content and deduplicate by `X-Veriko-Delivery-Id`. The detail is in {% concept slug="webhooks-architecture" %}the webhooks architecture{% /concept %}.
+         *     Any other `4xx` is not retried. Three straight deliveries failing on their first attempt move the endpoint to
+         *     `auto_disabled` and stop that delivery. Deduplication: `X-Veriko-Delivery-Id`.
          */
         post: operations["receiveValidationFailedWebhook"];
         delete?: never;
@@ -2360,18 +2300,19 @@ export interface webhooks {
         put?: never;
         /**
          * Receive the validation.error event
-         * @description Emitted when the processing of a validation ends in `error`: the service or Banxico failed, not the request. There are two body shapes:
+         * @description Emitted on ending in `error`: full resource or, for asynchronous `max_retries_exceeded`, `network` or
+         *     `captcha` failure, summary shape without `data.attributes`.
          *
-         *     - The full validation resource, as in the other `validation.*` events, with `error_code` and `error_message`.
-         *     - A summary shape, with only `data.validation_id`, `data.error_code` and `data.error_message`, when processing ran out because of `max_retries_exceeded`, `network` or `captcha`.
+         *     Other asynchronous `error` closures —`ttl_expired`, `rate_limit_exhausted`, `preflight_failed`,
+         *     `owner_inactive`— send no event; they are read at `GET /v1/validations/{id}`.
          *
-         *     Tell them apart by the presence of `data.attributes`. In both, `GET /v1/validations/{id}` gives the detail.
+         *     JSON `POST` delivery, with a verifiable signature, to the active subscribed endpoint; not callable.
          *
-         *     Each delivery is a `POST` request with a JSON body sent to the endpoint registered with `POST /v1/webhooks` when the event occurs and the endpoint is subscribed to it. This operation describes what your server receives, not an operation you can call.
+         *     `2xx` confirms within 10 seconds per attempt (5 to connect); `408`, `429`, `3xx`, `5xx` or no response: 5
+         *     retries at 1, 5 and 30 minutes, 2 and 6 hours.
          *
-         *     Respond `2xx` as soon as you receive and validate the body, and process it afterwards: the receiver has 10 seconds in total, 5 of them to connect. A `5xx`, a network error or a timeout is retried up to 5 times, at 1 minute, 5 minutes, 30 minutes, 2 hours and 6 hours after the previous attempt. `408` and `429` are also retried; any other `4xx` is not. After 3 consecutive failures the endpoint moves to `auto_disabled`.
-         *
-         *     Verify the signature before reading the content and deduplicate by `X-Veriko-Delivery-Id`. The detail is in {% concept slug="webhooks-architecture" %}the webhooks architecture{% /concept %}.
+         *     Any other `4xx` is not retried. Three straight first-attempt failures disable the endpoint (`auto_disabled`)
+         *     and stop that delivery. Deduplication: `X-Veriko-Delivery-Id`.
          */
         post: operations["receiveValidationErrorWebhook"];
         delete?: never;
@@ -2391,13 +2332,16 @@ export interface webhooks {
         put?: never;
         /**
          * Receive the validation.retry.scheduled event
-         * @description Emitted when a validation opens its automatic retry cycle, or when one is requested. `data.attributes.retry_state.next_attempt_at` says when the next attempt will be; while the cycle stays open, `terminal_state` is `pending`.
+         * @description Emitted when the retry cycle opens or is reactivated, automatically or on request.
+         *     `data.attributes.retry_state.terminal_state` is `pending` and `next_attempt_at` announces the next attempt.
          *
-         *     Each delivery is a `POST` request with a JSON body sent to the endpoint registered with `POST /v1/webhooks` when the event occurs and the endpoint is subscribed to it. This operation describes what your server receives, not an operation you can call.
+         *     JSON `POST` delivery to the active subscribed endpoint; it is not callable. The signature is verified before processing.
          *
-         *     Respond `2xx` as soon as you receive and validate the body, and process it afterwards: the receiver has 10 seconds in total, 5 of them to connect. A `5xx`, a network error or a timeout is retried up to 5 times, at 1 minute, 5 minutes, 30 minutes, 2 hours and 6 hours after the previous attempt. `408` and `429` are also retried; any other `4xx` is not. After 3 consecutive failures the endpoint moves to `auto_disabled`.
+         *     `2xx` confirms within 10 seconds per attempt (5 to connect). `408`, `429`, `3xx`, `5xx` or no response: 5
+         *     retries at 1, 5 and 30 minutes, 2 and 6 hours.
          *
-         *     Verify the signature before reading the content and deduplicate by `X-Veriko-Delivery-Id`. The detail is in {% concept slug="webhooks-architecture" %}the webhooks architecture{% /concept %}.
+         *     Any other `4xx` is not retried. Three straight deliveries failing on their first attempt move the endpoint to
+         *     `auto_disabled` and stop that delivery. Deduplication: `X-Veriko-Delivery-Id`.
          */
         post: operations["receiveValidationRetryScheduledWebhook"];
         delete?: never;
@@ -2417,13 +2361,16 @@ export interface webhooks {
         put?: never;
         /**
          * Receive the validation.retry.resolved event
-         * @description Emitted when an automatic retry obtains the `valid` verdict and the cycle ends. `data.attributes.retry_state.terminal_state` is `resolved`, and `resolved_at` says when it happened.
+         * @description Emitted when a retry obtains a definitive verdict (`valid`, `invalid` or `returned`) and closes the cycle;
+         *     `data.attributes.retry_state.terminal_state` is `resolved`.
          *
-         *     Each delivery is a `POST` request with a JSON body sent to the endpoint registered with `POST /v1/webhooks` when the event occurs and the endpoint is subscribed to it. This operation describes what your server receives, not an operation you can call.
+         *     JSON `POST` delivery to the active subscribed endpoint; it is not callable. The signature is verified before processing.
          *
-         *     Respond `2xx` as soon as you receive and validate the body, and process it afterwards: the receiver has 10 seconds in total, 5 of them to connect. A `5xx`, a network error or a timeout is retried up to 5 times, at 1 minute, 5 minutes, 30 minutes, 2 hours and 6 hours after the previous attempt. `408` and `429` are also retried; any other `4xx` is not. After 3 consecutive failures the endpoint moves to `auto_disabled`.
+         *     `2xx` confirms within 10 seconds per attempt (5 to connect). `408`, `429`, `3xx`, `5xx` or no response: 5
+         *     retries at 1, 5 and 30 minutes, 2 and 6 hours.
          *
-         *     Verify the signature before reading the content and deduplicate by `X-Veriko-Delivery-Id`. The detail is in {% concept slug="webhooks-architecture" %}the webhooks architecture{% /concept %}.
+         *     Any other `4xx` is not retried. Three straight deliveries failing on their first attempt move the endpoint to
+         *     `auto_disabled` and stop that delivery. Deduplication: `X-Veriko-Delivery-Id`.
          */
         post: operations["receiveValidationRetryResolvedWebhook"];
         delete?: never;
@@ -2443,13 +2390,16 @@ export interface webhooks {
         put?: never;
         /**
          * Receive the validation.retry.exhausted event
-         * @description Emitted when the automatic retries run out without a confirmed verdict. `data.attributes.retry_state.terminal_state` is `exhausted`, and `exhausted_at` says when it happened. The validation keeps the last result it had.
+         * @description Emitted when retries are exhausted without a definitive verdict; `data.attributes.retry_state.terminal_state`
+         *     is `exhausted` and the validation keeps its last result. Age-based closure and cancellation send no event.
          *
-         *     Each delivery is a `POST` request with a JSON body sent to the endpoint registered with `POST /v1/webhooks` when the event occurs and the endpoint is subscribed to it. This operation describes what your server receives, not an operation you can call.
+         *     JSON `POST` delivery, with a verifiable signature, to the active subscribed endpoint; not callable.
          *
-         *     Respond `2xx` as soon as you receive and validate the body, and process it afterwards: the receiver has 10 seconds in total, 5 of them to connect. A `5xx`, a network error or a timeout is retried up to 5 times, at 1 minute, 5 minutes, 30 minutes, 2 hours and 6 hours after the previous attempt. `408` and `429` are also retried; any other `4xx` is not. After 3 consecutive failures the endpoint moves to `auto_disabled`.
+         *     `2xx` confirms within 10 seconds per attempt (5 to connect); `408`, `429`, `3xx`, `5xx` or no response: 5
+         *     retries at 1, 5 and 30 minutes, 2 and 6 hours.
          *
-         *     Verify the signature before reading the content and deduplicate by `X-Veriko-Delivery-Id`. The detail is in {% concept slug="webhooks-architecture" %}the webhooks architecture{% /concept %}.
+         *     Any other `4xx` is not retried. Three straight first-attempt failures disable the endpoint (`auto_disabled`)
+         *     and stop that delivery. Deduplication: `X-Veriko-Delivery-Id`.
          */
         post: operations["receiveValidationRetryExhaustedWebhook"];
         delete?: never;
@@ -2469,15 +2419,16 @@ export interface webhooks {
         put?: never;
         /**
          * Receive the validation.returned event
-         * @description Emitted once per validation when one that had come out `valid` later moves to `returned` because Banxico reported the reversal of the payment. It happens in a follow-up check, which is requested with `POST /v1/validations/{id}/recheck` or which the service runs by itself during the first 72 hours.
+         * @description Emitted once when a `valid` validation moves to `returned` in a later recheck, requested or automatic within
+         *     the first 72 hours. It adds `data.attributes.payment_status`.
          *
-         *     It carries the same as `validation.completed` and adds `data.attributes.payment_status`, the payment status that gave the return away. It is not emitted when the validation is created: an operation that already arrives returned is delivered with `validation.completed`. To receive it, subscribe the endpoint to this event in addition to `validation.completed`.
+         *     JSON `POST` delivery to the active subscribed endpoint; it is not callable. The signature is verified before processing.
          *
-         *     Each delivery is a `POST` request with a JSON body sent to the endpoint registered with `POST /v1/webhooks` when the event occurs and the endpoint is subscribed to it. This operation describes what your server receives, not an operation you can call.
+         *     `2xx` confirms within 10 seconds per attempt (5 to connect). `408`, `429`, `3xx`, `5xx` or no response: 5
+         *     retries at 1, 5 and 30 minutes, 2 and 6 hours.
          *
-         *     Respond `2xx` as soon as you receive and validate the body, and process it afterwards: the receiver has 10 seconds in total, 5 of them to connect. A `5xx`, a network error or a timeout is retried up to 5 times, at 1 minute, 5 minutes, 30 minutes, 2 hours and 6 hours after the previous attempt. `408` and `429` are also retried; any other `4xx` is not. After 3 consecutive failures the endpoint moves to `auto_disabled`.
-         *
-         *     Verify the signature before reading the content and deduplicate by `X-Veriko-Delivery-Id`. The detail is in {% concept slug="webhooks-architecture" %}the webhooks architecture{% /concept %}.
+         *     Any other `4xx` is not retried. Three straight deliveries failing on their first attempt move the endpoint to
+         *     `auto_disabled` and stop that delivery. Deduplication: `X-Veriko-Delivery-Id`.
          */
         post: operations["receiveValidationReturnedWebhook"];
         delete?: never;
@@ -2497,13 +2448,18 @@ export interface webhooks {
         put?: never;
         /**
          * Receive the billing.payment_succeeded event
-         * @description Emitted when the payment of an invoice of the user's subscription is confirmed. The payment processor identifiers (`invoice_id`) are stable and immutable: use them as an idempotency key. It produces no deliveries while billing is not enabled.
+         * @description Emitted when an invoice payment is confirmed. A repeated or out-of-order notice does not emit it again;
+         *     `invoice_id` works as an idempotency key.
          *
-         *     Each delivery is a `POST` request with a JSON body sent to the endpoint registered with `POST /v1/webhooks` when the event occurs and the endpoint is subscribed to it. This operation describes what your server receives, not an operation you can call.
+         *     It only reaches endpoints of the holder's personal organization.
          *
-         *     Respond `2xx` as soon as you receive and validate the body, and process it afterwards: the receiver has 10 seconds in total, 5 of them to connect. A `5xx`, a network error or a timeout is retried up to 5 times, at 1 minute, 5 minutes, 30 minutes, 2 hours and 6 hours after the previous attempt. `408` and `429` are also retried; any other `4xx` is not. After 3 consecutive failures the endpoint moves to `auto_disabled`.
+         *     JSON `POST` delivery, with a verifiable signature, to the active subscribed endpoint; not callable.
          *
-         *     Verify the signature before reading the content and deduplicate by `X-Veriko-Delivery-Id`. The detail is in {% concept slug="webhooks-architecture" %}the webhooks architecture{% /concept %}.
+         *     `2xx` confirms within 10 seconds per attempt (5 to connect); `408`, `429`, `3xx`, `5xx` or no response: 5
+         *     retries at 1, 5 and 30 minutes, 2 and 6 hours.
+         *
+         *     Any other `4xx` is not retried. Three straight first-attempt failures disable the endpoint (`auto_disabled`)
+         *     and stop that delivery. Deduplication: `X-Veriko-Delivery-Id`.
          */
         post: operations["receiveBillingPaymentSucceededWebhook"];
         delete?: never;
@@ -2523,13 +2479,17 @@ export interface webhooks {
         put?: never;
         /**
          * Receive the billing.payment_failed event
-         * @description Emitted when the charge of an invoice fails. Use it to tell the user, through your own channel, to update their payment method before `due_date`. It produces no deliveries while billing is not enabled.
+         * @description Emitted when an invoice charge fails. A repeated or out-of-order notice does not emit it again. `invoice_id`
+         *     repeats on every attempt; duplicates are discarded with `X-Veriko-Delivery-Id`.
          *
-         *     Each delivery is a `POST` request with a JSON body sent to the endpoint registered with `POST /v1/webhooks` when the event occurs and the endpoint is subscribed to it. This operation describes what your server receives, not an operation you can call.
+         *     It only reaches endpoints of the holder's personal organization.
          *
-         *     Respond `2xx` as soon as you receive and validate the body, and process it afterwards: the receiver has 10 seconds in total, 5 of them to connect. A `5xx`, a network error or a timeout is retried up to 5 times, at 1 minute, 5 minutes, 30 minutes, 2 hours and 6 hours after the previous attempt. `408` and `429` are also retried; any other `4xx` is not. After 3 consecutive failures the endpoint moves to `auto_disabled`.
+         *     JSON `POST` delivery, with a verifiable signature, to the active subscribed endpoint; not callable.
          *
-         *     Verify the signature before reading the content and deduplicate by `X-Veriko-Delivery-Id`. The detail is in {% concept slug="webhooks-architecture" %}the webhooks architecture{% /concept %}.
+         *     `2xx` confirms within 10 seconds per attempt (5 to connect); `408`, `429`, `3xx`, `5xx` or no response: 5
+         *     retries at 1, 5 and 30 minutes, 2 and 6 hours.
+         *
+         *     Any other `4xx` is not retried. Three straight first-attempt failures disable the endpoint (`auto_disabled`) and stop that delivery.
          */
         post: operations["receiveBillingPaymentFailedWebhook"];
         delete?: never;
@@ -2549,13 +2509,18 @@ export interface webhooks {
         put?: never;
         /**
          * Receive the billing.trial_will_end event
-         * @description Emitted about 3 days before the trial period of a subscription ends, so you can warn the user before the first charge. It produces no deliveries while billing is not enabled.
+         * @description Emitted when the processor warns that the trial will end, about 3 days before `trial_end`, before the first
+         *     charge. `plan_slug` is that of the event subscription, not the account's current plan.
          *
-         *     Each delivery is a `POST` request with a JSON body sent to the endpoint registered with `POST /v1/webhooks` when the event occurs and the endpoint is subscribed to it. This operation describes what your server receives, not an operation you can call.
+         *     It only reaches endpoints of the holder's personal organization.
          *
-         *     Respond `2xx` as soon as you receive and validate the body, and process it afterwards: the receiver has 10 seconds in total, 5 of them to connect. A `5xx`, a network error or a timeout is retried up to 5 times, at 1 minute, 5 minutes, 30 minutes, 2 hours and 6 hours after the previous attempt. `408` and `429` are also retried; any other `4xx` is not. After 3 consecutive failures the endpoint moves to `auto_disabled`.
+         *     JSON `POST` delivery, signed, to the active subscribed endpoint; not callable.
          *
-         *     Verify the signature before reading the content and deduplicate by `X-Veriko-Delivery-Id`. The detail is in {% concept slug="webhooks-architecture" %}the webhooks architecture{% /concept %}.
+         *     `2xx` confirms within 10 seconds per attempt (5 to connect); `408`, `429`, `3xx`, `5xx` or no response: 5
+         *     retries at 1, 5 and 30 minutes, 2 and 6 hours.
+         *
+         *     Any other `4xx` is not retried. Three straight first-attempt failures disable the endpoint (`auto_disabled`).
+         *     Deduplication: `X-Veriko-Delivery-Id`.
          */
         post: operations["receiveBillingTrialWillEndWebhook"];
         delete?: never;
@@ -2575,13 +2540,19 @@ export interface webhooks {
         put?: never;
         /**
          * Receive the billing.subscription_canceled event
-         * @description Emitted when a subscription ends up canceled, after the cancellation was recorded. `cancel_at_period_end` says whether it had been scheduled for the end of the current period. It produces no deliveries while billing is not enabled.
+         * @description Emitted when the subscription is canceled or ends unpaid, with the closure recorded. `cancel_at_period_end`
+         *     keeps the value recorded at closure. `plan_slug` is that of the event subscription, not the account's current
+         *     plan.
          *
-         *     Each delivery is a `POST` request with a JSON body sent to the endpoint registered with `POST /v1/webhooks` when the event occurs and the endpoint is subscribed to it. This operation describes what your server receives, not an operation you can call.
+         *     It only reaches endpoints of the holder's personal organization.
          *
-         *     Respond `2xx` as soon as you receive and validate the body, and process it afterwards: the receiver has 10 seconds in total, 5 of them to connect. A `5xx`, a network error or a timeout is retried up to 5 times, at 1 minute, 5 minutes, 30 minutes, 2 hours and 6 hours after the previous attempt. `408` and `429` are also retried; any other `4xx` is not. After 3 consecutive failures the endpoint moves to `auto_disabled`.
+         *     JSON `POST` delivery, signed, to the active subscribed endpoint; not callable.
          *
-         *     Verify the signature before reading the content and deduplicate by `X-Veriko-Delivery-Id`. The detail is in {% concept slug="webhooks-architecture" %}the webhooks architecture{% /concept %}.
+         *     `2xx` confirms within 10 seconds per attempt (5 to connect); `408`, `429`, `3xx`, `5xx` or no response: 5
+         *     retries at 1, 5 and 30 minutes, 2 and 6 hours.
+         *
+         *     Any other `4xx` is not retried. Three straight first-attempt failures disable the endpoint (`auto_disabled`).
+         *     Deduplication: `X-Veriko-Delivery-Id`.
          */
         post: operations["receiveBillingSubscriptionCanceledWebhook"];
         delete?: never;
@@ -2601,13 +2572,18 @@ export interface webhooks {
         put?: never;
         /**
          * Receive the billing.invoice_upcoming event
-         * @description Emitted as a notice ahead of a charge. It is informational: the invoice does not exist yet at the payment processor, but the amount and the expected date (`next_payment_attempt`) are already known. It produces no deliveries while billing is not enabled.
+         * @description Notice ahead of a charge, when the processor announces the upcoming invoice. Informational: the invoice does
+         *     not exist yet, with no `invoice_id`; `next_payment_attempt` may be `null`.
          *
-         *     Each delivery is a `POST` request with a JSON body sent to the endpoint registered with `POST /v1/webhooks` when the event occurs and the endpoint is subscribed to it. This operation describes what your server receives, not an operation you can call.
+         *     It only reaches endpoints of the holder's personal organization.
          *
-         *     Respond `2xx` as soon as you receive and validate the body, and process it afterwards: the receiver has 10 seconds in total, 5 of them to connect. A `5xx`, a network error or a timeout is retried up to 5 times, at 1 minute, 5 minutes, 30 minutes, 2 hours and 6 hours after the previous attempt. `408` and `429` are also retried; any other `4xx` is not. After 3 consecutive failures the endpoint moves to `auto_disabled`.
+         *     JSON `POST` delivery, with a verifiable signature, to the active subscribed endpoint; not callable.
          *
-         *     Verify the signature before reading the content and deduplicate by `X-Veriko-Delivery-Id`. The detail is in {% concept slug="webhooks-architecture" %}the webhooks architecture{% /concept %}.
+         *     `2xx` confirms within 10 seconds per attempt (5 to connect); `408`, `429`, `3xx`, `5xx` or no response: 5
+         *     retries at 1, 5 and 30 minutes, 2 and 6 hours.
+         *
+         *     Any other `4xx` is not retried. Three straight first-attempt failures disable the endpoint (`auto_disabled`)
+         *     and stop that delivery. Deduplication: `X-Veriko-Delivery-Id`.
          */
         post: operations["receiveBillingInvoiceUpcomingWebhook"];
         delete?: never;
@@ -2627,13 +2603,14 @@ export interface webhooks {
         put?: never;
         /**
          * Receive the test delivery
-         * @description Sent when you call `POST /v1/webhooks/{id}/test`, whatever events the endpoint is subscribed to. It serves to check that the receiver is reachable and verifies the signature. The test delivery is not retried and does not count towards automatic deactivation; `X-Veriko-Event` is `test`.
+         * @description Sent when `POST /v1/webhooks/{id}/test` is requested, regardless of subscribed events or endpoint status. It
+         *     checks reachability and signature verification.
          *
-         *     Each delivery is a `POST` request with a JSON body sent to the endpoint registered with `POST /v1/webhooks` when the event occurs and the endpoint is subscribed to it. This operation describes what your server receives, not an operation you can call.
+         *     JSON `POST` delivery to the named endpoint; it is neither a callable operation nor a subscription. The
+         *     signature is verified before the body is processed.
          *
-         *     Respond `2xx` as soon as you receive and validate the body, and process it afterwards: the receiver has 10 seconds in total, 5 of them to connect. The test delivery is not retried, whatever the response.
-         *
-         *     Verify the signature before reading the content and deduplicate by `X-Veriko-Delivery-Id`. The detail is in {% concept slug="webhooks-architecture" %}the webhooks architecture{% /concept %}.
+         *     `2xx` confirms receipt within 10 seconds (5 to connect). It is not retried on any response and does not count
+         *     towards automatic deactivation, nor does it reset the failure streak.
          */
         post: operations["receiveTestWebhook"];
         delete?: never;
@@ -3112,7 +3089,9 @@ export interface components {
             /** @description Main response body. The shape varies by endpoint (object, array, or JSON:API resource with `type`, `id` and `attributes`); it is `null` when the operation returns no resource. */
             data?: unknown;
             /** @description Related resources included alongside the primary one. It only appears when the operation carries them. */
-            included?: Record<string, never>[];
+            included?: {
+                [key: string]: unknown;
+            }[];
             /** @description Response metadata: API version, route prefix, unique request identifier, and the timezone and format descriptor for dates. */
             meta?: {
                 /**
@@ -3134,7 +3113,9 @@ export interface components {
                 field_names_notice?: components["schemas"]["FieldNamesNotice"];
             };
             /** @description Pagination or related links. They only appear when the operation includes them. */
-            links?: Record<string, never>;
+            links?: {
+                [key: string]: unknown;
+            };
         };
         /** @description Identity of a resource within the JSON:API envelope: the type it belongs to and its identifier. The resource's `attributes` travel alongside it, in the same object. */
         JsonApiResourceBase: {
@@ -3176,21 +3157,21 @@ export interface components {
             /** @description When a challenge with this method was last passed; `null` when never used. */
             last_used_at: components["schemas"]["TimestampUTC"] | null;
         };
-        /** @description A role the user account currently holds and the scope it holds it in. Revoked assignments are left out. */
+        /** @description Role an account currently holds and the scope it holds it in. Revoked assignments do not appear. */
         RoleAssignmentSummary: {
             /**
-             * @description The role key, prefixed with its plane: `platform.` for team roles and `org.` for organization roles.
+             * @description Role key, prefixed with its plane: `platform.` for team roles and `org.` for organization roles.
              * @example org.owner
              */
             key: string;
             /**
-             * @description Scope of the assignment — `platform`: The whole platform; `organization`: One organization.
+             * @description Assignment scope — `platform`: The whole platform; `organization`: One organization.
              * @example organization
              * @enum {string}
              */
             scope_type: "platform" | "organization";
             /**
-             * @description Organization identifier when `scope_type` is `organization`. `null` in the `platform` scope.
+             * @description Organization identifier when `scope_type` is `organization`. `null` when it is `platform`.
              * @example b1e4a2c3-1234-4abc-8def-0000000000aa
              */
             scope_id: string | null;
@@ -4440,7 +4421,7 @@ export interface components {
         /** @description Automatic retry attempt for a validation. */
         RetryAttempt: {
             /**
-             * @description Attempt position in the cycle, starting at `1`.
+             * @description Attempt number within the validation, starting at `1`. It does not restart when the cycle is reactivated.
              * @example 1
              */
             attempt_number?: number;
@@ -4481,11 +4462,6 @@ export interface components {
              * @example network
              */
             error_code?: components["schemas"]["ValidationErrorCode"] | null;
-            /**
-             * @description Identifier of the outbound route used to query Banxico.
-             * @example proxy-03
-             */
-            proxy_pool_member?: string | null;
         };
         /** @description Body of `PUT /v1/validations/{id}/retry-policy`. Accepts the JSON:API envelope `{ data: { attributes: {...} } }` or a flat object. */
         UpdateValidationRetryPolicyRequest: {
@@ -4892,15 +4868,15 @@ export interface components {
                 covered_years?: number[];
             };
         };
-        /** @description Active-beneficiary allowance of the plan and current occupancy of the authenticated account. */
+        /** @description Active-beneficiary allowance of the plan and current occupancy. The list carries only `max` and `current`; `required` and `exceeded` appear only on the import. */
         BeneficiaryCapacity: {
-            /** @description Active-beneficiary cap. `-1` means uncapped. */
+            /** @description Maximum number of active beneficiaries in the plan. `-1` means uncapped. */
             max?: number;
-            /** @description Number of saved active beneficiaries, regardless of the archived filter. */
+            /** @description Number of active beneficiaries in the account, regardless of the archived filter. */
             current?: number;
-            /** @description Number of slots needed to create or reactivate accounts in the import job. */
+            /** @description Number of slots the commit would take: rows that get saved and reactivations, excluding a correctable phone without a bank. Import only. */
             required?: number;
-            /** @description `true` when the import job needs new slots and exceeds the available allowance. */
+            /** @description `true` when `required` is above 0 and `current + required` exceeds `max`. Import only. */
             exceeded?: boolean;
         };
         /** @description Registered beneficiary account as a JSON:API resource. Can be a CLABE, a card number, or a DiMo phone number. The account type is auto-detected by length at insertion time. */
@@ -4919,7 +4895,7 @@ export interface components {
             /** @description Canonical beneficiary attributes (recipient account data and record metadata). */
             attributes: {
                 /**
-                 * @description Stored account number: 18-digit CLABE, 16-digit card, or 10-digit DiMo phone. Use `account_type` to disambiguate the exact type.
+                 * @description Stored account number: 18-digit CLABE, 16-digit card, or 10-digit DiMo phone. `account_type` gives the exact type.
                  * @example 012180004412345678
                  */
                 account_number: string;
@@ -4930,7 +4906,7 @@ export interface components {
                  */
                 account_type: "clabe" | "card" | "phone";
                 /**
-                 * @description SPEI code (5 digits) of the resolved bank. New signups always carry a current participant: a card with an unknown BIN, no code, or an orphaned code is not registered (422 `bank_not_in_spei_catalog`). The empty string (`""`) remains only on legacy rows that already had it; in that case `bank_name` carries a placeholder text in the language of the request.
+                 * @description SPEI code (5 digits) of the resolved bank. A new registration always carries a current participant; the empty string (`""`) remains only on reactivated legacy rows, where `bank_name` is a placeholder.
                  * @example 40012
                  */
                 bank_code: string;
@@ -4940,7 +4916,7 @@ export interface components {
                  */
                 bank_name: string;
                 /**
-                 * @description User-assigned descriptive label. `null` when not provided.
+                 * @description Free-form descriptive label. `null` when not assigned; empty string when saved empty.
                  * @example Proveedor ABC
                  */
                 label?: string | null;
@@ -4952,7 +4928,7 @@ export interface components {
                 status: "active" | "inactive";
                 /**
                  * Format: date-time
-                 * @description Date and time, in ISO 8601 UTC, of creation.
+                 * @description Date and time of creation, in ISO 8601 UTC.
                  * @example 2026-01-15T10:00:00Z
                  */
                 created_at: string;
@@ -4965,23 +4941,23 @@ export interface components {
                 plan_cap?: components["schemas"]["BeneficiaryCapacity"];
                 pagination?: components["schemas"]["PagePagination"];
             };
-            /** @description Page of the user's beneficiaries. */
+            /** @description Page of beneficiaries, newest first. */
             data: components["schemas"]["Beneficiary"][];
         };
-        /** @description Body for `POST /v1/beneficiaries`. Accepts two shapes: a flat object with attributes at the root, or the JSON:API envelope `{ data: { attributes: {...} } }`. The server tries `data.attributes` first and falls back to the root object. The account type (`clabe`, `card`, `phone`) is auto-detected by digit length: 18 = CLABE, 16 = card, 10 = phone (DiMo). When the detected type is `phone`, `bank_code` is **mandatory**; for CLABE and card the caller-supplied `bank_code` is ignored and derived from the CLABE prefix or BIN. */
+        /** @description Registration body, flat or wrapped as `{ data: { attributes: {...} } }`. The type is detected from the digits: 18 CLABE, 16 card, 10 phone. For a phone `bank_code` is required; for CLABE and card it is derived and the one sent is ignored. */
         CreateBeneficiaryRequest: {
             /**
-             * @description Account number. Accepted: 18-digit CLABE, 16-digit card (only 18, reserved for CLABE) or 10-digit DiMo phone. Separators (spaces, hyphens) are stripped before validation.
+             * @description Account number: 18-digit CLABE, 16-digit card, or 10-digit DiMo phone. Non-digit characters are stripped.
              * @example 012180004412345678
              */
             account_number: string;
             /**
-             * @description SPEI code (4 or 5 digits). **Required when the detected type is** `phone`; ignored for CLABE and card.
+             * @description SPEI code (5 digits) of the bank. Required, and from a current participant, for a phone; ignored for CLABE and card.
              * @example 40012
              */
             bank_code?: string;
             /**
-             * @description Optional label the account is identified by in the beneficiary list.
+             * @description Optional label, up to 100 characters after sanitizing. Empty is saved empty.
              * @example Proveedor ABC
              */
             label?: string;
@@ -4998,20 +4974,20 @@ export interface components {
                 reactivated?: boolean;
             };
         };
-        /** @description Body for `PUT /v1/beneficiaries/{id}`. Accepts JSON:API envelope `{ data: { attributes: {...} } }` or a flat object. All fields are optional — only those present are updated. If the body contains no editable field the server returns `422 no_valid_fields`. There are three update paths. With `label` alone, it is sanitized and stored. With a new `account_number`, `account_type`, `bank_code`, and `bank_name` are re-derived using the same rules as `POST /v1/beneficiaries`. With `bank_code` alone, the change only counts when the beneficiary is of type `phone`: On CLABE and card it is ignored silently — and it leaves the `beneficiary.phone_bank_updated` audit event when the code changes. */
+        /** @description Edit body, flat or wrapped as `{ data: { attributes: {...} } }`. Only fields present with a value are updated. With no editable field, `422 no_valid_fields`. `bank_code` only counts for a phone; on CLABE and card it is discarded. */
         UpdateBeneficiaryRequest: {
             /**
-             * @description Optional label the account is identified by in the beneficiary list.
+             * @description Optional label, up to 100 characters after sanitizing. Empty is saved empty; `null` is ignored.
              * @example Proveedor XYZ
              */
             label?: string;
             /**
-             * @description New account number. Replaces the existing one and triggers the re-derivation of `account_type`, `bank_code` and `bank_name`. For type `phone`, `bank_code` must accompany the request.
+             * @description New account number. Empty or `null` is ignored. Every phone in `account_number` requires `bank_code`, even the same number.
              * @example 012180004412345678
              */
             account_number?: string;
             /**
-             * @description SPEI code (4 or 5 digits) of the beneficiary's bank. For CLABE/card the field is ignored. For phone/DiMo it may be sent alone to reassign the receiving bank.
+             * @description SPEI code (5 digits) of the bank. It only applies to a phone, also on its own, to reassign its bank; on CLABE and card it is discarded.
              * @example 40021
              */
             bank_code?: string;
@@ -5031,50 +5007,55 @@ export interface components {
             /** @description Structural validation result. */
             attributes: {
                 /**
-                 * @description Raw input as received (un-normalized).
+                 * @description Input as received, trimmed of spaces and un-normalized.
                  * @example 012180004412345678
                  */
                 input: string;
                 /**
-                 * @description Length in digits of the normalized input.
+                 * @description Number of digits after stripping non-digit characters.
                  * @example 18
                  */
                 length: number;
                 /**
-                 * @description `true` when the raw input contained only digits (no separators).
+                 * @description `true` when the trimmed text contains digits only.
                  * @example true
                  */
                 is_numeric: boolean;
                 /**
-                 * @description Account type detected by length, or `unknown` for partial inputs or out-of-range lengths. The recognised types are `clabe`, `card`, and `phone`.
+                 * @description Detected type: `clabe`, `card`, `phone`, `bin` with `type=bin`, or `unknown` out of range.
                  * @example clabe
                  * @enum {string}
                  */
-                account_type: "clabe" | "card" | "phone" | "unknown";
+                account_type: "clabe" | "card" | "phone" | "bin" | "unknown";
                 /**
-                 * @description `true` when the input is complete for its type (18 digits for CLABE, 16 for card, 10 for phone).
+                 * @description `true` when the account is complete: 18-digit CLABE, 16-digit card, or 6–8 digit BIN. For phone and `unknown`, `false`.
                  * @example true
                  */
                 is_complete: boolean;
                 /**
-                 * @description `true` when the CLABE control digit verifies, or the card Luhn checksum is valid. For phone always `false` (not applicable).
+                 * @description `true` when the CLABE control digit verifies with a known prefix, or the card Luhn does. For phone, BIN and `unknown`, `false`.
                  * @example true
                  */
                 checksum_valid: boolean;
                 /**
-                 * @description CLABE control digit computed from the first 17 digits. `null` when the type is not CLABE or the calculation does not apply.
+                 * @description Computed CLABE control digit. At 18 digits it is computed even when the prefix is unrecognized; otherwise `null`.
                  * @example 8
                  */
                 computed_control_digit?: string | null;
                 /**
-                 * @description 18-digit auto-completed CLABE when the input arrived with 17 digits and the control digit could be calculated. `null` otherwise.
+                 * @description 18-digit CLABE completed from 17 with a known prefix. `null` otherwise.
                  * @example 012180004412345678
                  */
                 auto_completed?: string | null;
-                /** @description Resolved bank metadata, or `null` when the bank could not be identified. For CLABE derived from the prefix; for card derived from the BIN. */
+                /** @description Bank resolved from the CLABE prefix or the BIN, or `null` when not identified. It can also come with `account_type: unknown`, from 3 digits, when the prefix is recognized. For a phone, `null`. */
                 bank?: {
                     /**
-                     * @description SPEI code (5 digits) when the bank is mapped.
+                     * @description CLABE prefix (3 digits) of the resolved bank. Only when the bank was resolved from the CLABE prefix; not present via BIN.
+                     * @example 012
+                     */
+                    prefix?: string;
+                    /**
+                     * @description SPEI code (5 digits) of the resolved bank. `null` when the bank has no mapped code.
                      * @example 40012
                      */
                     banxico_code?: string | null;
@@ -5084,10 +5065,10 @@ export interface components {
                      */
                     name?: string;
                 } | null;
-                /** @description Additional BIN metadata when `account_type=card` and the BIN matched the directory. `null` otherwise. */
+                /** @description BIN data when the type is `card` or `bin` and the directory matched. `null` otherwise. */
                 card?: {
                     /**
-                     * @description BIN prefix — the card's first 6 digits — the issuing bank was looked up with.
+                     * @description BIN prefix that matched in the directory: 6 to 8 digits.
                      * @example 411111
                      */
                     bin?: string;
@@ -5114,7 +5095,11 @@ export interface components {
                 } | null;
             };
         };
-        /** @description Response from `GET /v1/beneficiaries/validate-account?account=`. Structural result for an account number. Under `data.attributes` it reports the detected type, the checksum, the resolved bank metadata (when possible) and, for 17-digit partial CLABEs, the auto-completed form. This endpoint does **not** call Banxico — purely local validation. */
+        /**
+         * @description Structural validation response, without `id`: type, control digit, bank and card data under `data.attributes`.
+         *
+         *     Banxico is not queried. An unknown BIN may be resolved with an external provider and stored.
+         */
         ValidateAccountResponse: components["schemas"]["SuccessEnvelope"] & {
             data: components["schemas"]["ValidateAccountResource"];
         };
@@ -5145,12 +5130,12 @@ export interface components {
                  */
                 bank_code: string;
                 /**
-                 * @description Official name of the bank, resolved from its `bank_code`.
+                 * @description Official name of the bank, resolved from its `bank_code`. With an empty code it is a placeholder text in the language of the request.
                  * @example BBVA MEXICO
                  */
                 bank_name: string;
                 /**
-                 * @description Free-form label, `null` when none was assigned.
+                 * @description Free-form label. `null` when none was assigned; empty when saved empty.
                  * @example Proveedor ABC
                  */
                 label?: string | null;
@@ -5164,12 +5149,12 @@ export interface components {
         CreateBeneficiaryImportRequest: {
             /**
              * Format: binary
-             * @description File to import. Accepted formats: CSV, XLS, XLSX, TXT, JSON or PDF. Maximum size: 20 MB.
+             * @description File to import, up to 20 MiB: CSV, XLS, XLSX, TXT, JSON or PDF. For PDF, XLS and XLSX the extension must match the content.
              * @example beneficiarios-marzo.csv
              */
             file: string;
             /**
-             * @description File reading mode — `template`: Follows the canonical headers; `free`: Free-form, the system infers the structure.
+             * @description Reading mode; when not sent, the template mode is used. Case-sensitive, and on PDF it does not change the extraction. `template`: Follows the canonical headers; `free`: Free format, the system infers the structure.
              * @default template
              * @example template
              * @enum {string}
@@ -5203,7 +5188,7 @@ export interface components {
         CreateBeneficiaryImportResponse: components["schemas"]["SuccessEnvelope"] & {
             data: components["schemas"]["CreateBeneficiaryImportResource"];
         };
-        /** @description Bulk beneficiary import job. Lifecycle: `pending` → `parsing` → `preview_ready` → `committing` → `completed` (or `failed` / `cancelled`). Wrapped under `{ type, id, attributes }` following JSON:API format. */
+        /** @description Beneficiary import job. Statuses: `pending`, `parsing`, `preview_ready`, `committing` and `completed`, or `failed` and `cancelled`. */
         BeneficiaryImportJob: components["schemas"]["JsonApiResourceBase"] & {
             /**
              * @description JSON:API resource type. Always `beneficiary_import`.
@@ -5220,7 +5205,9 @@ export interface components {
             attributes?: {
                 plan_cap?: components["schemas"]["BeneficiaryCapacity"];
                 /**
-                 * @description Job status — `pending`: Uploaded, awaiting parsing; `parsing`: Extracting rows; `preview_ready`: Ready for user review; `committing`: Persisting confirmed rows; `completed`: Commit finished; `failed`: Non-recoverable failure (see `error_code`); `cancelled`: Cancelled by the user.
+                 * @description Job status — `pending`: uploaded, awaiting reading; `parsing`: extracting rows; `preview_ready`: ready for review.
+                 *
+                 *     `committing`: saving rows; `completed`: finished; `failed`: failure (see `error_code`); `cancelled`: cancelled.
                  * @example preview_ready
                  * @enum {string}
                  */
@@ -5238,7 +5225,7 @@ export interface components {
                  */
                 parse_mode?: "template" | "free";
                 /**
-                 * @description Number of rows extracted from the file. Only available once the status is `preview_ready` or later.
+                 * @description Number of rows extracted from the file. `0` before the preview.
                  * @example 150
                  */
                 total_rows?: number;
@@ -5248,7 +5235,7 @@ export interface components {
                  */
                 valid_count?: number;
                 /**
-                 * @description Number of rows with errors that can be corrected. They are persisted unless the user rejects them.
+                 * @description Number of rows with errors that can be corrected. On commit they are saved, except a phone without a valid bank, which is skipped.
                  * @example 20
                  */
                 correctable_count?: number;
@@ -5258,51 +5245,54 @@ export interface components {
                  */
                 fatal_count?: number;
                 /**
-                 * @description Number of rows detected as duplicates within the job. Those with `duplicate_account` are skipped on commit, unless the account is archived, in which case it is reactivated; those with `duplicate_alias` are persisted with a suffix on the alias.
+                 * @description Number of rows detected as duplicates within the job. These are the `duplicate_account` rows: on
+                 *     commit, an active account is skipped and an archived one is reactivated.
+                 *
+                 *     A repeated alias does not add: it stays `correctable`, with `alias_duplicate` and a suffix.
                  * @example 5
                  */
                 duplicate_count?: number;
                 /**
-                 * @description Rows effectively persisted in the beneficiary list. Available once status is `completed`.
+                 * @description Number of rows saved on commit, reactivations included. `0` until `completed`.
                  * @example 140
                  */
                 committed_count?: number;
                 /**
-                 * @description Number of rows skipped while the job was running. They are the fatal ones and the `duplicate_account` ones with no possible reactivation.
+                 * @description Number of rows skipped while the job was running. On commit: fatal, active duplicates, phone without a bank, or allowance exhausted. `0` until `completed`.
                  * @example 10
                  */
                 skipped_count?: number;
                 /**
-                 * @description `true` when the AI engine was used during parsing to resolve ambiguous rows in free-form mode.
+                 * @description `true` when a language model took part in the extraction: `free` mode, a scanned PDF, or `template` with few rows carrying an account.
                  * @example false
                  */
                 llm_invoked?: boolean;
                 /**
-                 * @description Stable code of the job failure. `null` when it did not end in `failed`. For example, `file_corrupt` or `empty_file`.
+                 * @description Stable code of the job failure. `null` when it did not end in `failed`. Examples: `file_corrupt`, `empty_file`.
                  * @example null
                  */
                 error_code?: string | null;
                 /**
-                 * @description Readable summary of the job failure. `null` when it did not end in `failed`. Card numbers appear masked.
+                 * @description Readable summary of the failure or reading diagnostic, with cards masked. It can appear on `preview_ready` and be `null` on `failed`.
                  * @example null
                  */
                 error_summary?: string | null;
                 created_at?: components["schemas"]["TimestampUTC"];
                 /**
                  * Format: date-time
-                 * @description Date and time when the file reading finished, in ISO 8601 UTC. `null` while it has not finished.
+                 * @description Date and time when the file reading finished, in ISO 8601 UTC. `null` while it has not finished. It is set only when the preview is ready.
                  * @example null
                  */
                 parsed_at?: string | null;
                 /**
                  * Format: date-time
-                 * @description Date and time when the commit started, in ISO 8601 UTC. `null` while it has not been committed.
+                 * @description Date and time the commit finished, in ISO 8601 UTC. `null` when it did not end in `completed`.
                  * @example null
                  */
                 committed_at?: string | null;
                 /**
                  * Format: date-time
-                 * @description Date and time of completion, in ISO 8601 UTC. `null` while it has not finished.
+                 * @description Date and time of completion, in ISO 8601 UTC. `null` while it has not finished. It is also set when the job ends in `failed` or `cancelled`.
                  * @example null
                  */
                 completed_at?: string | null;
@@ -5312,7 +5302,7 @@ export interface components {
         BeneficiaryImportJobResponse: components["schemas"]["SuccessEnvelope"] & {
             data: components["schemas"]["BeneficiaryImportJob"];
         };
-        /** @description Row extracted from a beneficiary import file, with its classification bucket and parsed fields. The account travels in full for the import owner, who reviews and corrects it before committing; the cross-user admin view masks it. Wrapped under `{ type, id, attributes }` following JSON:API format. */
+        /** @description Row extracted from an import file, with its group and the fields read. The account travels in full for the import owner. */
         BeneficiaryImportRow: components["schemas"]["JsonApiResourceBase"] & {
             /**
              * @description JSON:API resource type. Always `beneficiary_import_row`.
@@ -5328,34 +5318,34 @@ export interface components {
             /** @description Parsed row fields. */
             attributes?: {
                 /**
-                 * @description Position of the row within the original file, starting at `0`. It allows locating the row in the source document.
+                 * @description Position of the row within the original file, starting at `0`. It counts among the extracted rows; it is not the file line when the file carries a header.
                  * @example 5
                  */
                 row_index?: number;
                 /**
-                 * @description Classification bucket — `valid`: Ready for commit; `correctable`: Auto-corrected, confirmable; `fatal`: Uncorrectable error, skipped; `duplicate_account`: Account already registered (reactivated if archived); `duplicate_alias`: Duplicate alias, persisted with suffix.
+                 * @description Row group — `valid`: saved as-is; `correctable`: saved except a phone without a bank; `fatal`: skipped; `duplicate_account`: skipped or reactivated. A repeated alias stays `correctable`, with `alias_duplicate` and a suffix.
                  * @example valid
                  * @enum {string}
                  */
-                status?: "valid" | "correctable" | "fatal" | "duplicate_account" | "duplicate_alias";
+                status?: "valid" | "correctable" | "fatal" | "duplicate_account";
                 /**
-                 * @description Normalized account number extracted from the file. The job owner can view and edit this value in the preview; `null` when no account could be extracted.
+                 * @description Account number extracted, normalized to digits. Empty string when no account was extracted.
                  * @example 012180004412345678
                  */
-                parsed_account?: string | null;
+                parsed_account?: string;
                 /**
-                 * @description Detected account type. `null` when `parsed_account` is null. The types are `clabe`, `card`, and `phone`.
+                 * @description Detected account type: `clabe`, `card` or `phone`. `null` when the account is missing or unrecognized.
                  * @example clabe
                  * @enum {string|null}
                  */
                 parsed_account_type?: "clabe" | "card" | "phone" | null;
                 /**
-                 * @description 5-digit SPEI code of the resolved bank, derived from `parsed_account`. `null` when it could not be resolved.
+                 * @description SPEI code (5 digits) of the resolved bank. Empty string when it could not be resolved, such as a phone without a bank.
                  * @example 40012
                  */
                 parsed_bank_code?: string | null;
                 /**
-                 * @description Resolved name of the receiving bank. `null` when it could not be resolved.
+                 * @description Official name of the bank, resolved from its `bank_code`. Empty string or placeholder text when it could not be resolved.
                  * @example BBVA MEXICO
                  */
                 parsed_bank_name?: string | null;
@@ -5365,39 +5355,44 @@ export interface components {
                  */
                 parsed_label?: string | null;
                 /**
-                 * @description Stable error codes for the row (e.g. `clabe_checksum_failed`, `alias_missing`). Empty for `valid` rows.
+                 * @description Row codes, empty on `valid`: `no_account`, `invalid_account_length`, `clabe_checksum_failed`,
+                 *     `card_luhn_failed`, `clabe_prefix_not_recognized`, `bin_unknown`.
+                 *
+                 *     Also `alias_missing`, `bank_code_required_for_phone`, `invalid_bank_code`, `account_duplicate` and `alias_duplicate`.
                  * @example []
                  */
                 error_codes?: string[];
                 /**
-                 * @description Auto-corrections applied by the system to this row (e.g. `{ "alias_auto_assigned": "Proveedor 001" }`). Empty if no corrections were made.
+                 * @description Automatic corrections on the row, with keys `alias_auto_assigned` and `alias_suffixed`. Empty when there were none.
                  * @example {}
                  */
                 corrections_applied?: {
                     [key: string]: unknown;
                 };
                 /**
-                 * @description Manual user overrides submitted via `PATCH /v1/beneficiaries/imports/{id}/rows/{rowId}`. Take precedence over parsed values during commit.
+                 * @description Manual overrides sent with `PATCH`. They take precedence over the values read when committing.
                  * @example {}
                  */
                 user_overrides?: {
                     [key: string]: unknown;
                 };
                 /**
-                 * @description Snippet of the original file for diagnostic purposes. Runs of 13 to 19 digits that are not a CLABE (18 digits) are masked (`••••` plus the last four), as is a 10-digit phone number when a label such as "account" or "phone" precedes it, to prevent PAN exposure in debug payloads.
+                 * @description Snippet of the original file for diagnostics. In CSV and XLS(X) it is `{cells: [...]}`.
+                 *
+                 *     Runs of 13 to 19 digits that are not a CLABE are masked, as is a 10-digit phone after a label such as "account" or "phone".
                  * @example {}
                  */
                 raw_preview?: {
                     [key: string]: unknown;
                 };
                 /**
-                 * @description ID of the beneficiary record created after commit. `null` until the job completed and this row was persisted.
+                 * @description ID of the beneficiary created on commit. `null` when the row was skipped, reactivated an archived one, or is not committed yet.
                  * @example null
                  */
                 created_beneficiary_id?: number | null;
             };
         };
-        /** @description Response for `GET /v1/beneficiaries/imports/{id}/preview`: the parsed rows, paginated, with a snapshot of the import under `meta`. Accounts travel in full for the import owner; the cross-user admin view masks them. */
+        /** @description Preview response: paginated rows and the job under `meta.job`. Accounts travel in full for the import owner. */
         BeneficiaryImportPreviewResponse: components["schemas"]["SuccessEnvelope"] & {
             /** @description Rows extracted from the file, paginated per the parameters. */
             data: components["schemas"]["BeneficiaryImportRow"][];
@@ -5411,7 +5406,7 @@ export interface components {
                      */
                     page: number;
                     /**
-                     * @description Rows per page (1–100).
+                     * @description Number of rows per page returned.
                      * @example 25
                      */
                     per_page: number;
@@ -5421,7 +5416,7 @@ export interface components {
                      */
                     total: number;
                     /**
-                     * @description Number of pages for the applied filters.
+                     * @description Number of pages for the applied filters. `0` when there are no rows.
                      * @example 6
                      */
                     total_pages: number;
@@ -5429,31 +5424,31 @@ export interface components {
                 job?: components["schemas"]["BeneficiaryImportJob"];
             };
         };
-        /** @description Body for `PATCH /v1/beneficiaries/imports/{id}/rows/{row_id}`. Accepts the JSON:API envelope `{ data: { attributes: {...} } }` or a flat object. All attributes are optional — only those present are overwritten. Five editable fields: `parsed_account`, `parsed_label`, `parsed_account_type`, `parsed_bank_code`, `parsed_bank_name`. Any other key is ignored. If no recognized editable field is present → `422 no_valid_fields`. If the job is not in `preview_ready` state → `422 job_not_editable`. After persisting the override, the server re-processes the row (re-derives bank from the new CLABE prefix / BIN) so that job counters and the preview's Bank column stay in sync without waiting for commit. */
+        /** @description Correction body, flat or wrapped as `{ data: { attributes: {...} } }`. Only the five editable fields present are overwritten; any other key is ignored. With no editable field, `422 no_valid_fields`. The row is reprocessed on save. */
         PatchBeneficiaryImportRowRequest: {
             /**
-             * @description User-corrected account number. Accepts up to 32 characters of digits. It is re-normalized on re-processing.
+             * @description Corrected account number: digits and separators, up to 32 characters. `null` leaves it empty.
              * @example 012180004412345678
              */
             parsed_account?: string;
             /**
-             * @description Corrected row label. If it starts with `=`, `+`, `-` or `@`, it is stored with a leading apostrophe so a spreadsheet does not read it as a formula.
+             * @description Corrected label, trimmed to 100 characters. One starting with `=`, `+`, `-` or `@` gets a leading apostrophe.
              * @example Mamá
              */
             parsed_label?: string;
             /**
-             * @description Corrected account type. `clabe`: CLABE (18 digits); `card`: card (16 digits); `phone`: phone/DiMo (10 digits).
+             * @description Corrected account type. `clabe`: CLABE (18 digits); `card`: card (16 digits); `phone`: phone/DiMo (10 digits). On reprocessing, the type is derived again from the number.
              * @example clabe
              * @enum {string}
              */
             parsed_account_type?: "clabe" | "card" | "phone";
             /**
-             * @description Corrected SPEI code (5 digits). Useful for `phone` rows that need bank reassignment. For CLABE/card it is overridden on re-derivation.
+             * @description Corrected SPEI code, 4 or 5 digits. On CLABE and card the re-derivation overwrites it. On a phone, a non-participant bank leaves the row `correctable`.
              * @example 40012
              */
             parsed_bank_code?: string;
             /**
-             * @description Corrected bank name. May be overridden during re-derivation.
+             * @description Corrected bank name, trimmed to 50 characters. The re-derivation may overwrite it.
              * @example BBVA MEXICO
              */
             parsed_bank_name?: string;
@@ -5489,10 +5484,10 @@ export interface components {
         CommitBeneficiaryImportResponse: components["schemas"]["SuccessEnvelope"] & {
             data: components["schemas"]["CommitBeneficiaryImportResource"];
         };
-        /** @description Current validation quota state: limit, usage, balance, and reset. */
+        /** @description Current validation quota state: plan, cap, usage, balance and reset. */
         PlanQuotaState: {
             /**
-             * @description Unique, human-readable plan identifier. It corresponds to the user's active plan.
+             * @description Identifier of the current plan.
              * @example free
              */
             plan_slug?: string;
@@ -5502,34 +5497,35 @@ export interface components {
              */
             plan_name?: string;
             /**
-             * @description Effective validation limit for the current cycle.
+             * @description Validation cap for the current cycle; with overage enabled, the plan ceiling.
              * @example 500
              */
             limit?: number;
             /**
-             * @description Validations consumed in the current cycle.
+             * @description Number of validations used in the current cycle.
              * @example 350
              */
             used?: number;
             /**
-             * @description Validations available in the current cycle (`max(0, limit - used)`).
+             * @description Number of validations available in the current cycle, never below `0`.
              * @example 150
              */
             remaining?: number;
+            /** @description Date and time the quota resets, in ISO 8601 UTC. */
             resets_at?: components["schemas"]["TimestampUTC"];
             /**
-             * @description The plan's billing model. With `hybrid` the plan includes validations and, with overage enabled, keeps validating up to `limit`. Additive.
+             * @description The plan's billing model — `free`: No charge; `tiered`: Fixed quota per cycle; `metered`: Usage-based billing; `hybrid`: Included validations and metered overage up to `limit`.
              * @example hybrid
              * @enum {string}
              */
             billing_model?: "free" | "tiered" | "metered" | "hybrid";
             /**
-             * @description `true` when overage is enabled: validations above `included_validations` are billed separately and `limit` is the plan's cap. Additive.
+             * @description `true` when overage is enabled: validations above `included_validations` are billed separately.
              * @example true
              */
             overage_enabled?: boolean;
             /**
-             * @description Validations included in the plan per cycle. `null` when the plan does not separate what is included from the limit. Additive.
+             * @description Number of validations included in the plan per cycle. `null` when the plan does not separate what is included from the cap.
              * @example 650
              */
             included_validations?: number | null;
@@ -5828,6 +5824,137 @@ export interface components {
         UpdateUserRetryPolicyRequest: {
             retry_policy: components["schemas"]["RetryPolicy"];
         };
+        /** @description The user's active subscription, including its source, state, cycle, and limits. Each user has exactly one. The `trial_*`, `cancel_*`, and `stripe_subscription_id` fields are null when not applicable. */
+        BillingSubscriptionAttributes: {
+            /**
+             * @description Unique, human-readable plan identifier. It corresponds to the user's active plan.
+             * @example pro
+             */
+            plan_slug?: string;
+            /**
+             * @description Plan name shown in the interfaces.
+             * @example Personal
+             */
+            plan_name?: string;
+            /**
+             * @description Plan billing model. `free`: No charge; `tiered`: Flat fee; `metered`: Charged by usage; `hybrid`: Flat fee plus usage.
+             * @example hybrid
+             * @enum {string}
+             */
+            billing_model?: "free" | "tiered" | "metered" | "hybrid";
+            /**
+             * @description Subscription source — `stripe`: Payment through Stripe; `admin_granted`: Admin grant; `system_default`: Plan assigned by the system.
+             * @example stripe
+             * @enum {string}
+             */
+            source?: "stripe" | "admin_granted" | "system_default";
+            /**
+             * @description Subscription lifecycle state — `active`: Active; `trialing`: In a trial period; `past_due`: Payment overdue with access still enabled; `canceled`: Ended; `unpaid`: Failed payments with no access; `incomplete`: First payment pending; `incomplete_expired`: First payment expired; `paused`: Paused.
+             * @example active
+             * @enum {string}
+             */
+            status?: "active" | "trialing" | "past_due" | "canceled" | "unpaid" | "incomplete" | "incomplete_expired" | "paused";
+            current_period_start?: components["schemas"]["TimestampUTC"];
+            current_period_end?: components["schemas"]["TimestampUTC"];
+            /**
+             * @description Currency of the active cycle. `MXN` is Mexican pesos and `USD`, US dollars.
+             * @example MXN
+             * @enum {string}
+             */
+            currency?: "MXN" | "USD";
+            /**
+             * @description Billing cadence — `once`: One cycle with no automatic renewal; `month`: Monthly; `year`: Yearly.
+             * @example month
+             * @enum {string}
+             */
+            billing_interval?: "month" | "year" | "once";
+            /**
+             * @description `true` when the user has opted into overage billing on a `hybrid` plan. When so, `effective_limit` jumps from `included_validations` to `monthly_validation_limit`.
+             * @example false
+             */
+            overage_enabled?: boolean;
+            /**
+             * @description Validations included in the base quota before overage charges. `null` when the plan has no base quota.
+             * @example 500
+             */
+            included_validations?: number | null;
+            /**
+             * @description Validation cap per subscription cycle. `0` allows no validations. On `hybrid` plans, it is the hard cap when `overage_enabled` is `true`; when it is `false`, `effective_limit` uses `included_validations`. On other models, it is the effective limit unless an admin override applies.
+             * @example 10000
+             */
+            monthly_validation_limit?: number;
+            /**
+             * @description Cap on registered beneficiaries per account. `-1` means uncapped; from `0`, the value is enforced as the limit.
+             * @example -1
+             */
+            beneficiaries_max?: number;
+            /** @description Maximum number of validations per import job. `0` allows no validation imports. */
+            bulk_validations_max?: number;
+            /**
+             * @description Effective validation limit for the current cycle. It includes admin overrides and, on `hybrid` plans, the `overage_enabled` rule. This is the value used to decide whether a validation is served or rejected.
+             * @example 500
+             */
+            effective_limit?: number;
+            /**
+             * @description `true` when `source` is `stripe`.
+             * @example true
+             */
+            is_stripe?: boolean;
+            /**
+             * @description Stripe subscription identifier (`sub_...`). `null` when `source` is not `stripe`.
+             * @example sub_1OaBcDeFgHiJk2
+             */
+            stripe_subscription_id?: string | null;
+            /**
+             * @description Identifier of the base price the subscription is contracted on in Stripe (`price_...`). It may be an archived price if the catalog changed after subscribing. `null` when there is no contracted snapshot (for example, `source` is not `stripe`).
+             * @example price_1OaBcDeFgHiJk2
+             */
+            contracted_stripe_price_id?: string | null;
+            /**
+             * @description Contracted unit amount of the base price, in the minor unit of `currency`. This is the price the subscription pays today, not the plan's catalog price. `null` when there is no contracted snapshot.
+             * @example 8900
+             */
+            contracted_unit_amount?: number | null;
+            /**
+             * @description Quantity on the contracted base item. `null` when there is no contracted snapshot.
+             * @example 1
+             */
+            contracted_quantity?: number | null;
+            /**
+             * @description Reason recorded when the subscription was granted by an admin. `null` when `source` is not `admin_granted`.
+             * @example cortesía soporte
+             */
+            grant_reason?: string | null;
+            /**
+             * @description `true` when the subscription is scheduled to cancel at the end of the current cycle.
+             * @example false
+             */
+            cancel_at_period_end?: boolean;
+            /**
+             * Format: date-time
+             * @description Date and time the cancellation is scheduled for, in ISO 8601 UTC. `null` when no cancellation is scheduled through `cancel_at`.
+             * @example 2026-04-30T10:15:00Z
+             */
+            cancel_at?: string | null;
+            /**
+             * Format: date-time
+             * @description Date and time the cancellation took effect, in ISO 8601 UTC. `null` while the subscription is active.
+             * @example 2026-04-30T10:15:00Z
+             */
+            canceled_at?: string | null;
+            /**
+             * Format: date-time
+             * @description Date and time the trial period starts, in ISO 8601 UTC. `null` when there is no trial period.
+             * @example 2026-04-30T10:15:00Z
+             */
+            trial_start?: string | null;
+            /**
+             * Format: date-time
+             * @description Date and time the trial period ends, in ISO 8601 UTC. `null` when there is no trial period.
+             * @example 2026-04-30T10:15:00Z
+             */
+            trial_end?: string | null;
+        };
         /** @description Public status of the Banxico validation service, as returned by `GET /v1/status/banxico`. It shows the current operational status and a human-readable explanation. */
         BanxicoPublicStatus: {
             /**
@@ -5953,44 +6080,44 @@ export interface components {
             attributes: {
                 /**
                  * Format: uri
-                 * @description URL that receives the webhook. In production it is rejected if it does not use HTTPS, if it resolves to a private address, or if it is longer than 2048 characters.
+                 * @description URL that receives the webhook, at most 2048 bytes. When registered or changed it must use HTTPS and resolve to a public address.
                  * @example https://example.com/webhooks/entregas
                  */
                 url: string;
-                /** @description Events the endpoint subscribes to, from 1 to 10. */
+                /** @description Events the endpoint subscribes to, from 1 to 10 without repeats — `validation.completed`: Verdict; `validation.failed`: Rejection; `validation.error`: Failure; `validation.retry.scheduled`: Retry scheduled; `validation.retry.resolved`: Retry resolved; `validation.retry.exhausted`: Retries exhausted; `validation.returned`: Return; `billing.payment_succeeded`: Charge succeeded; `billing.payment_failed`: Charge failed; `billing.trial_will_end`: Trial ending; `billing.subscription_canceled`: Subscription canceled; `billing.invoice_upcoming`: Invoice upcoming. */
                 events: ("validation.completed" | "validation.failed" | "validation.error" | "validation.retry.scheduled" | "validation.retry.resolved" | "validation.retry.exhausted" | "validation.returned" | "billing.payment_succeeded" | "billing.payment_failed" | "billing.trial_will_end" | "billing.subscription_canceled" | "billing.invoice_upcoming")[];
                 /**
-                 * @description Free-form label to tell this endpoint apart from the others.
+                 * @description Free-form label to tell this endpoint apart from the others, at most 255 characters. `null` when no label was set.
                  * @example Alta de pagos en el ERP
                  */
                 description: string | null;
                 /**
-                 * @description `active` receives deliveries. `disabled` was manually turned off. `auto_disabled` was turned off by the platform after exceeding the consecutive-failure threshold.
+                 * @description Current webhook endpoint status — `active`: Receives deliveries; `disabled`: Receives no deliveries; `auto_disabled`: Turned off after 3 consecutive failed deliveries.
                  * @example active
                  * @enum {string}
                  */
                 status: "active" | "disabled" | "auto_disabled";
                 /**
-                 * @description Number of consecutive failures. Resets on the first success.
+                 * @description Number of consecutive failed deliveries. It resets on the first successful delivery and when the endpoint is reactivated; the test delivery does not move it.
                  * @example 0
                  */
                 consecutive_failures: number;
-                /** @description Date and time of the last successful delivery, in ISO 8601 UTC. `null` when the endpoint has not completed a delivery yet. */
+                /** @description Date and time of the last successful delivery, in ISO 8601 UTC. `null` when the endpoint has not completed a delivery yet. Reactivating it with `status=active` also updates it. */
                 last_delivery_at: components["schemas"]["TimestampUTC"] | null;
                 /**
-                 * @description Shared secret for signature verification. **Only present** in the create and rotate-secret responses; omitted from every other response. It is used to validate the `X-Webhook-Signature` and `X-Webhook-Signature-Timestamped` headers on each delivery.
+                 * @description Signing secret of 64 hexadecimal characters. **Only present** in the create and regenerate-secret responses; elsewhere `secret_hint` appears instead. It signs `X-Webhook-Signature` and `X-Webhook-Signature-Timestamped` on each delivery.
                  * @example a0b1c2d3e4f5061728394a5b6c7d8e9f00112233445566778899aabbccddeeff
                  */
                 secret?: string;
                 /**
-                 * @description Last 4 characters of the secret, prefixed with `...`. Present on any response where the full `secret` is hidden.
+                 * @description Last 4 characters of the signing secret, prefixed with `...`. Present on any response where the full `secret` is hidden.
                  * @example ...4f2a
                  */
                 secret_hint?: string;
                 created_at: components["schemas"]["TimestampUTC"];
                 updated_at: components["schemas"]["TimestampUTC"];
                 /**
-                 * @description End of the previous secret's grace period, in ISO 8601 UTC. After the secret is regenerated, the previous one keeps signing deliveries for 24 hours in the `X-Webhook-Signature-Old` header. `null` when no rotation is in progress, when the grace period has expired, or when the regeneration was requested with `immediate: true`. The previous secret is never returned.
+                 * @description Date and time when the previous secret's grace period ends, in ISO 8601 UTC. Until then it also signs in `X-Webhook-Signature-Old`. `null` when no grace period is in force. The previous secret is never returned.
                  * @example null
                  */
                 previous_secret_expires_at: components["schemas"]["TimestampUTC"] | null;
@@ -6000,14 +6127,14 @@ export interface components {
         CreateWebhookRequest: {
             /**
              * Format: uri
-             * @description URL that receives the webhook. It is rejected if it resolves to a private address or is longer than 2048 characters and, in production, also if it does not use HTTPS.
+             * @description URL that receives the webhook, at most 2048 bytes. It must use HTTPS and resolve to a public address; the name has to resolve.
              * @example https://example.com/webhooks/entregas
              */
             url: string;
-            /** @description Events the endpoint subscribes to, from 1 to 10. */
+            /** @description Events the endpoint subscribes to, from 1 to 10 without repeats: duplicates are dropped before the cap is counted — `validation.completed`: Verdict; `validation.failed`: Rejection; `validation.error`: Failure; `validation.retry.scheduled`: Retry scheduled; `validation.retry.resolved`: Retry resolved; `validation.retry.exhausted`: Retries exhausted; `validation.returned`: Return; `billing.payment_succeeded`: Charge succeeded; `billing.payment_failed`: Charge failed; `billing.trial_will_end`: Trial ending; `billing.subscription_canceled`: Subscription canceled; `billing.invoice_upcoming`: Invoice upcoming. */
             events: ("validation.completed" | "validation.failed" | "validation.error" | "validation.retry.scheduled" | "validation.retry.resolved" | "validation.retry.exhausted" | "validation.returned" | "billing.payment_succeeded" | "billing.payment_failed" | "billing.trial_will_end" | "billing.subscription_canceled" | "billing.invoice_upcoming")[];
             /**
-             * @description Free-form label to tell this endpoint apart from the others. `null` omits it; more than 255 characters responds `422 webhook_description_too_long`.
+             * @description Free-form label to tell this endpoint apart from the others, at most 255 characters; a longer one responds `webhook_description_too_long`. `null` when no label is set; HTML tags are stripped and surrounding whitespace is trimmed.
              * @example Alta de pagos en el ERP
              */
             description?: string | null;
@@ -6016,19 +6143,19 @@ export interface components {
         UpdateWebhookRequest: {
             /**
              * Format: uri
-             * @description New receiver URL. It is rejected if it does not resolve to a public address or is longer than 2048 characters and, in production, also if it does not use HTTPS.
+             * @description New URL that receives the webhook, at most 2048 bytes. It must use HTTPS and resolve to a public address; the name has to resolve. `null` does not change it.
              * @example https://example.com/webhooks/entregas
              */
             url?: string;
-            /** @description New events the endpoint subscribes to. They replace the previous list. Between 1 and 10. */
+            /** @description New subscribed events; they replace the previous list, from 1 to 10 without repeats, with duplicates dropped before the cap — `validation.completed`: Verdict; `validation.failed`: Rejection; `validation.error`: Failure; `validation.retry.scheduled`: Retry scheduled; `validation.retry.resolved`: Retry resolved; `validation.retry.exhausted`: Retries exhausted; `validation.returned`: Return; `billing.payment_succeeded`: Charge succeeded; `billing.payment_failed`: Charge failed; `billing.trial_will_end`: Trial ending; `billing.subscription_canceled`: Subscription canceled; `billing.invoice_upcoming`: Invoice upcoming. `null` does not change them. */
             events?: ("validation.completed" | "validation.failed" | "validation.error" | "validation.retry.scheduled" | "validation.retry.resolved" | "validation.retry.exhausted" | "validation.returned" | "billing.payment_succeeded" | "billing.payment_failed" | "billing.trial_will_end" | "billing.subscription_canceled" | "billing.invoice_upcoming")[];
             /**
-             * @description New free-form label to tell this endpoint apart from the others. `null` clears it; more than 255 characters responds `422 webhook_description_too_long`.
+             * @description New free-form label to tell this endpoint apart from the others, at most 255 characters; a longer one responds `webhook_description_too_long`. `null` clears it; HTML tags are stripped and surrounding whitespace is trimmed.
              * @example Alta de pagos en el ERP
              */
             description?: string | null;
             /**
-             * @description Webhook status. `active` receives deliveries; `disabled` stops them.
+             * @description New webhook endpoint status — `active`: Receives deliveries and resets the consecutive-failure count; `disabled`: Stops deliveries without deleting the history. `null` does not change it.
              * @example active
              * @enum {string}
              */
@@ -6037,27 +6164,27 @@ export interface components {
         /** @description Test-delivery result: receiver response, latency, or error. */
         SendWebhookTestAttributes: {
             /**
-             * @description `true` when the receiver answered with an HTTP `2xx` status within the timeout. `false` when SSRF re-validation fails, DNS does not resolve, the receiver times out, or it answers with a non-`2xx` status code.
+             * @description `true` when the receiver answered with an HTTP `2xx` status. `false` when the URL fails re-validation, there was no response, or the status was outside `2xx`; redirects are not followed.
              * @example true
              */
             delivered: boolean;
             /**
-             * @description HTTP status code the receiver answered with. `0` when no HTTP response was received (DNS, timeout, or SSRF re-validation failure before the connection).
+             * @description HTTP status code the receiver answered with. `0` when no HTTP response was received, including when the URL fails re-validation.
              * @example 200
              */
             http_status: number;
             /**
-             * @description Duration of the delivery attempt, in milliseconds. Includes DNS, TLS, and the roundtrip.
+             * @description Duration of the delivery attempt, in milliseconds. `0` when the URL fails re-validation and nothing is sent.
              * @example 184
              */
             response_time_ms: number;
             /**
-             * @description Transport or URL-validation failure detail. It can be `null` even when `delivered=false` if the receiver returned a non-`2xx` status but the request completed.
-             * @example Connection timed out after 10s
+             * @description Transport or URL re-validation failure detail. `null` when the request completed, including when the status was outside `2xx`.
+             * @example timeout
              */
             error: string | null;
         };
-        /** @description JSON:API resource for a webhook delivery, with receiver, attempt, response, and status. */
+        /** @description JSON:API resource for a webhook delivery, with receiver, attempt, response, and status. Deliveries are kept for 90 days. */
         WebhookDelivery: components["schemas"]["JsonApiResourceBase"] & {
             /**
              * @description JSON:API resource type. Always `webhook_delivery`.
@@ -6084,48 +6211,48 @@ export interface components {
                  */
                 endpoint_url?: string;
                 /**
-                 * @description Event type that produced the delivery. Determines the shape of the HMAC-signed body the receiver gets. `test` marks the synthetic deliveries from the test send.
+                 * @description Event type that produced the delivery — `validation.completed`: Verdict; `validation.failed`: Rejection; `validation.error`: Failure; `validation.retry.scheduled`: Retry scheduled; `validation.retry.resolved`: Retry resolved; `validation.retry.exhausted`: Retries exhausted; `validation.returned`: Return; `billing.payment_succeeded`: Charge succeeded; `billing.payment_failed`: Charge failed; `billing.trial_will_end`: Trial ending; `billing.subscription_canceled`: Subscription canceled; `billing.invoice_upcoming`: Invoice upcoming; `test`: Synthetic delivery from the test send.
                  * @example validation.completed
                  * @enum {string}
                  */
                 event_type: "validation.completed" | "validation.failed" | "validation.error" | "validation.retry.scheduled" | "validation.retry.resolved" | "validation.retry.exhausted" | "validation.returned" | "billing.payment_succeeded" | "billing.payment_failed" | "billing.trial_will_end" | "billing.subscription_canceled" | "billing.invoice_upcoming" | "test";
                 /**
                  * Format: uuid
-                 * @description Unique identifier of the associated validation (UUID v4) when the event is `validation.*`. `null` for any other event.
+                 * @description Unique identifier of the associated validation (UUID v4). `null` when the delivery does not come from a validation, as with `billing.*` or `test`. The summary shape of `validation.error` does carry it.
                  * @example a1b2c3d4-e5f6-7890-abcd-ef0123456789
                  */
                 validation_id: string | null;
                 /**
-                 * @description HTTP status code the receiver answered with. `null` when the delivery never completed a request (timeout or SSRF block).
+                 * @description HTTP status code the receiver answered with. `null` when there is no response yet or the attempt did not get one.
                  * @example 200
                  */
                 response_status: number | null;
                 /**
-                 * @description Receiver response body, truncated to 500 characters.
+                 * @description Receiver response body, cut to 500 characters. `null` when there is no body to show.
                  * @example {"ok":true}
                  */
                 response_body: string | null;
                 /**
-                 * @description Delivery request duration, in milliseconds.
+                 * @description Duration of the latest delivery attempt, in milliseconds. `null` when no attempt has been measured yet.
                  * @example 184
                  */
                 response_time_ms: number | null;
                 /**
-                 * @description Attempt number. `1` is the first send; higher values are retries.
+                 * @description Internal attempt counter for the delivery. It is `1` before the first send and `2` after the first queued send; it grows with each retry.
                  * @example 1
                  */
                 attempt: number;
                 /**
-                 * @description Current delivery status. `pending`: Not delivered yet; `retrying`: Deferred by the outbound limit and Messenger will retry it; `success`: Delivered; `failed`: The latest attempt failed; Messenger can schedule another one for a recoverable failure.
+                 * @description Current delivery status — `pending`: No outcome yet; `retrying`: Waiting for another attempt; `success`: The receiver answered `2xx`; `failed`: The latest attempt failed.
                  * @example pending
                  * @enum {string}
                  */
                 status: "pending" | "retrying" | "success" | "failed";
-                /** @description Date and time of the next persisted retry, in ISO 8601 UTC. `null` when no date is stored; retries scheduled by Messenger do not persist this date on the delivery. */
+                /** @description Date and time of the next scheduled retry, in ISO 8601 UTC. `null` when no retry is scheduled with a date, including `failed` deliveries that may still be retried. */
                 next_retry_at: components["schemas"]["TimestampUTC"] | null;
                 /**
-                 * @description Transport or delivery-block error detail. `null` when no error detail is available, including when the receiver answered with a non-`2xx` status.
-                 * @example Connection timed out after 10s
+                 * @description Error detail from the latest attempt, or the reason for the wait. `null` when there is no detail, including when the receiver answered with a non-`2xx` status.
+                 * @example timeout
                  */
                 error_message: string | null;
                 created_at: components["schemas"]["TimestampUTC"];
@@ -6134,7 +6261,7 @@ export interface components {
         /** @description Optional body for regenerating a webhook endpoint's secret. Without a body, the previous secret keeps a 24-hour grace period. */
         RegenerateWebhookSecretRequest: {
             /**
-             * @description `true` revokes the previous secret at once, with no grace period. Use it if the secret was exposed.
+             * @description `true` when the previous secret stops signing at once, with no grace period, including any grace left from an earlier rotation. `false` when it keeps a 24-hour grace period.
              * @default false
              */
             immediate: boolean;
@@ -6385,7 +6512,7 @@ export interface components {
              */
             renews?: boolean;
             /**
-             * @description The plan's billing model. With `hybrid` the plan includes validations and, with overage enabled, keeps validating up to `limit`. Additive.
+             * @description The plan's billing model — `free`: No charge; `tiered`: Fixed quota per cycle; `metered`: Usage-based billing; `hybrid`: Included validations and metered overage up to `limit`.
              * @example hybrid
              * @enum {string}
              */
@@ -7176,137 +7303,6 @@ export interface components {
         CepArchiveResponse: components["schemas"]["SuccessEnvelope"] & {
             data: components["schemas"]["CepArchiveResource"];
         };
-        /** @description The user's active subscription, including its source, state, cycle, and limits. Each user has exactly one. The `trial_*`, `cancel_*`, and `stripe_subscription_id` fields are null when not applicable. */
-        BillingSubscriptionAttributes: {
-            /**
-             * @description Unique, human-readable plan identifier. It corresponds to the user's active plan.
-             * @example pro
-             */
-            plan_slug?: string;
-            /**
-             * @description Plan name shown in the interfaces.
-             * @example Personal
-             */
-            plan_name?: string;
-            /**
-             * @description Plan billing model. `free`: No charge; `tiered`: Flat fee; `metered`: Charged by usage; `hybrid`: Flat fee plus usage.
-             * @example hybrid
-             * @enum {string}
-             */
-            billing_model?: "free" | "tiered" | "metered" | "hybrid";
-            /**
-             * @description Subscription source — `stripe`: Payment through Stripe; `admin_granted`: Admin grant; `system_default`: Plan assigned by the system.
-             * @example stripe
-             * @enum {string}
-             */
-            source?: "stripe" | "admin_granted" | "system_default";
-            /**
-             * @description Subscription lifecycle state — `active`: Active; `trialing`: In a trial period; `past_due`: Payment overdue with access still enabled; `canceled`: Ended; `unpaid`: Failed payments with no access; `incomplete`: First payment pending; `incomplete_expired`: First payment expired; `paused`: Paused.
-             * @example active
-             * @enum {string}
-             */
-            status?: "active" | "trialing" | "past_due" | "canceled" | "unpaid" | "incomplete" | "incomplete_expired" | "paused";
-            current_period_start?: components["schemas"]["TimestampUTC"];
-            current_period_end?: components["schemas"]["TimestampUTC"];
-            /**
-             * @description Currency of the active cycle. `MXN` is Mexican pesos and `USD`, US dollars.
-             * @example MXN
-             * @enum {string}
-             */
-            currency?: "MXN" | "USD";
-            /**
-             * @description Billing cadence — `once`: One cycle with no automatic renewal; `month`: Monthly; `year`: Yearly.
-             * @example month
-             * @enum {string}
-             */
-            billing_interval?: "month" | "year" | "once";
-            /**
-             * @description `true` when the user has opted into overage billing on a `hybrid` plan. When so, `effective_limit` jumps from `included_validations` to `monthly_validation_limit`.
-             * @example false
-             */
-            overage_enabled?: boolean;
-            /**
-             * @description Validations included in the base quota before overage charges. `null` when the plan has no base quota.
-             * @example 500
-             */
-            included_validations?: number | null;
-            /**
-             * @description Validation cap per subscription cycle. `0` allows no validations. On `hybrid` plans, it is the hard cap when `overage_enabled` is `true`; when it is `false`, `effective_limit` uses `included_validations`. On other models, it is the effective limit unless an admin override applies.
-             * @example 10000
-             */
-            monthly_validation_limit?: number;
-            /**
-             * @description Cap on registered beneficiaries per account. `-1` means uncapped; from `0`, the value is enforced as the limit.
-             * @example -1
-             */
-            beneficiaries_max?: number;
-            /** @description Maximum number of validations per import job. `0` allows no validation imports. */
-            bulk_validations_max?: number;
-            /**
-             * @description Effective validation limit for the current cycle. It includes admin overrides and, on `hybrid` plans, the `overage_enabled` rule. This is the value used to decide whether a validation is served or rejected.
-             * @example 500
-             */
-            effective_limit?: number;
-            /**
-             * @description `true` when `source` is `stripe`.
-             * @example true
-             */
-            is_stripe?: boolean;
-            /**
-             * @description Stripe subscription identifier (`sub_...`). `null` when `source` is not `stripe`.
-             * @example sub_1OaBcDeFgHiJk2
-             */
-            stripe_subscription_id?: string | null;
-            /**
-             * @description Identifier of the base price the subscription is contracted on in Stripe (`price_...`). It may be an archived price if the catalog changed after subscribing. `null` when there is no contracted snapshot (for example, `source` is not `stripe`).
-             * @example price_1OaBcDeFgHiJk2
-             */
-            contracted_stripe_price_id?: string | null;
-            /**
-             * @description Contracted unit amount of the base price, in the minor unit of `currency`. This is the price the subscription pays today, not the plan's catalog price. `null` when there is no contracted snapshot.
-             * @example 8900
-             */
-            contracted_unit_amount?: number | null;
-            /**
-             * @description Quantity on the contracted base item. `null` when there is no contracted snapshot.
-             * @example 1
-             */
-            contracted_quantity?: number | null;
-            /**
-             * @description Reason recorded when the subscription was granted by an admin. `null` when `source` is not `admin_granted`.
-             * @example cortesía soporte
-             */
-            grant_reason?: string | null;
-            /**
-             * @description `true` when the subscription is scheduled to cancel at the end of the current cycle.
-             * @example false
-             */
-            cancel_at_period_end?: boolean;
-            /**
-             * Format: date-time
-             * @description Date and time the cancellation is scheduled for, in ISO 8601 UTC. `null` when no cancellation is scheduled through `cancel_at`.
-             * @example 2026-04-30T10:15:00Z
-             */
-            cancel_at?: string | null;
-            /**
-             * Format: date-time
-             * @description Date and time the cancellation took effect, in ISO 8601 UTC. `null` while the subscription is active.
-             * @example 2026-04-30T10:15:00Z
-             */
-            canceled_at?: string | null;
-            /**
-             * Format: date-time
-             * @description Date and time the trial period starts, in ISO 8601 UTC. `null` when there is no trial period.
-             * @example 2026-04-30T10:15:00Z
-             */
-            trial_start?: string | null;
-            /**
-             * Format: date-time
-             * @description Date and time the trial period ends, in ISO 8601 UTC. `null` when there is no trial period.
-             * @example 2026-04-30T10:15:00Z
-             */
-            trial_end?: string | null;
-        };
         /** @description JSON:API resource containing the user's active subscription. */
         BillingSubscriptionResource: components["schemas"]["JsonApiResourceBase"] & {
             /**
@@ -7484,9 +7480,12 @@ export interface components {
             };
         };
         /**
-         * @description Attributes of the validation carried by the `validation.*` events. It is a deliberate selection of what `GET /v1/validations/{id}` returns: what is needed to decide what to do without fetching the validation, with no personal data and no retry policy.
+         * @description Attributes of the validation carried by the `validation.*` events. It is a deliberate selection of what
+         *     `GET /v1/validations/{id}` returns: what is needed to decide what to do without fetching the validation, with no
+         *     personal data and no retry policy.
          *
-         *     Optional fields only appear when the validation has them. `retry_state` travels only in the three `validation.retry.*` events and `payment_status` only in `validation.returned`.
+         *     Optional fields only appear when the validation has them. `retry_state` travels only in the three
+         *     `validation.retry.*` events and `payment_status` only in `validation.returned`.
          */
         WebhookValidationEventAttributes: {
             /**
@@ -7496,7 +7495,7 @@ export interface components {
              */
             validation_type: "direct" | "ocr";
             /**
-             * @description Validation state at the time of the event. The values are those of `status` in `GET /v1/validations/{id}`.
+             * @description Validation state at the time of the event — `queued`: Queued; `processing`: In progress; `valid`: Valid; `not_found`: Not found; `cep_unavailable`: CEP unavailable; `invalid`: Invalid; `returned`: Returned; `failed`: Failed; `error`: Error. The values are those of `status` in `GET /v1/validations/{id}`.
              * @example valid
              * @enum {string}
              */
@@ -7589,7 +7588,9 @@ export interface components {
                 terminal_state?: "pending" | "resolved" | "exhausted" | "cancelled" | null;
             };
             /**
-             * @description What Banxico determined was actually paid, not what the image showed. It only appears when the CEP is confirmed: with `banxico_status` `valid`, or `returned` if the receipt was downloaded before the reversal. It carries no names or tax IDs, and the beneficiary account is masked to its last 4 digits.
+             * @description What Banxico determined was actually paid, not what the image showed. It only appears when the CEP is
+             *     confirmed: with `banxico_status` `valid`, or `returned` if the receipt was downloaded before the reversal.
+             *     It carries no names or tax IDs, and the beneficiary account is masked to its last 4 digits.
              *
              *     Compare `amount` and `beneficiaryAccount` with your order before releasing merchandise or service.
              */
@@ -7656,7 +7657,7 @@ export interface components {
                 checked_at?: components["schemas"]["TimestampUTC"];
             };
         };
-        /** @description Links of the validation. The CEP ones only appear when it exists. */
+        /** @description Links of the validation; `cep_xml` and `cep_pdf` appear according to the verdict and the stored CEP. */
         WebhookValidationEventLinks: {
             /**
              * @description Path of the validation details.
@@ -7664,28 +7665,28 @@ export interface components {
              */
             self: string;
             /**
-             * @description Path of the CEP in XML. It only appears when the CEP exists.
+             * @description Path of the CEP in XML. It appears with a `valid` verdict, and with `returned` only if the CEP was stored.
              * @example /v1/validations/3fa85f64-5717-4562-b3fc-2c963f66afa6/cep?format=xml
              */
             cep_xml?: string;
             /**
-             * @description Path of the CEP in PDF. It only appears when the PDF is stored.
+             * @description Path of the CEP in PDF. It appears next to `cep_xml` only if the PDF is stored.
              * @example /v1/validations/3fa85f64-5717-4562-b3fc-2c963f66afa6/cep?format=pdf
              */
             cep_pdf?: string;
         };
         /**
-         * @description Body of the deliveries of the seven validation events: `validation.completed`, `validation.failed`, `validation.error`, `validation.returned` and the three `validation.retry.*`.
-         *
-         *     It follows the shape of a JSON:API resource of the API (`data.type`, `data.id`, `data.attributes`, `data.links`), with the `meta.datetime` of the responses.
+         * @description Full body of the seven `validation.*` events: validation resource with `data.links` and `meta.datetime`.
+         *     Bulk-import rows do not emit these events, except `validation.returned`.
          */
         WebhookValidationEvent: {
             /**
-             * @description Event type. It matches the `X-Veriko-Event` header.
+             * @description Event type. It matches the `X-Veriko-Event` header — `validation.completed`: Verdict; `validation.failed`: Rejection; `validation.error`: Failure; `validation.returned`: Return; `validation.retry.scheduled`: Retry scheduled; `validation.retry.resolved`: Retry resolved; `validation.retry.exhausted`: Retries exhausted.
              * @example validation.completed
              * @enum {string}
              */
             event: "validation.completed" | "validation.failed" | "validation.error" | "validation.returned" | "validation.retry.scheduled" | "validation.retry.resolved" | "validation.retry.exhausted";
+            /** @description Date and time the event was emitted, in ISO 8601 UTC. It does not change across retries of the same delivery. */
             timestamp: components["schemas"]["TimestampUTC"];
             data: components["schemas"]["JsonApiResourceBase"] & {
                 /**
@@ -7703,32 +7704,37 @@ export interface components {
                 attributes: components["schemas"]["WebhookValidationEventAttributes"];
                 links: components["schemas"]["WebhookValidationEventLinks"];
             };
-            /** @description Date format descriptor, the same `meta.datetime` the API responses carry. */
+            /** @description Descriptor of the date format of the event. */
             meta: {
-                datetime?: {
+                /** @description Time zone and format of the dates in the event. */
+                datetime: {
                     /**
-                     * @description Time zone of every date in the event.
+                     * @description Time zone of every date in the event — `UTC`: Coordinated universal time.
                      * @example UTC
                      * @enum {string}
                      */
-                    timezone?: "UTC";
+                    timezone: "UTC";
                     /**
-                     * @description Format of the dates in the event.
+                     * @description Format of the dates in the event — `ISO 8601`: Date and time in that format.
                      * @example ISO 8601
                      * @enum {string}
                      */
-                    format?: "ISO 8601";
+                    format: "ISO 8601";
                 };
             };
         };
-        /** @description Summary shape of `validation.error`, emitted when the processing of a validation ends in `max_retries_exceeded`, `network` or `captcha`. It does not carry the full resource: only the affected validation and the reason. Fetch `GET /v1/validations/{id}` for the detail. */
+        /**
+         * @description Summary shape of `validation.error` for the asynchronous `max_retries_exceeded`, `network` or `captcha` failure:
+         *     no full resource and no `meta`. The detail is in `GET /v1/validations/{id}`.
+         */
         WebhookValidationErrorSummaryEvent: {
             /**
-             * @description Event type. It matches the `X-Veriko-Event` header.
+             * @description Event type. It matches the `X-Veriko-Event` header — `validation.error`: Failure.
              * @example validation.error
              * @enum {string}
              */
             event: "validation.error";
+            /** @description Date and time the event was emitted, in ISO 8601 UTC. It does not change across retries of the same delivery. */
             timestamp: components["schemas"]["TimestampUTC"];
             /** @description Affected validation and reason for the error. */
             data: {
@@ -7738,114 +7744,118 @@ export interface components {
                  * @example 3fa85f64-5717-4562-b3fc-2c963f66afa6
                  */
                 validation_id: string;
-                error_code: components["schemas"]["ValidationErrorCode"];
+                /** @description Error code in this shape: `max_retries_exceeded`, `network` or `captcha`. */
+                error_code: components["schemas"]["ValidationErrorCode"] & ("max_retries_exceeded" | "network" | "captcha");
                 /**
-                 * @description Human-readable error text, truncated when long.
+                 * @description Human-readable error text, truncated to 500 bytes.
                  * @example Banxico no respondió tras tres intentos.
                  */
                 error_message: string;
                 /** @description Always `null`: the rows of a bulk import do not emit this event. */
-                batch_id?: null;
+                batch_id: null;
             };
         };
-        /** @description Body of `billing.payment_succeeded`: emitted when the payment of an invoice is confirmed. It is not a copy of what the payment processor sends: it is a shape of its own, stable even if the processor changes version. It only produces deliveries while billing is enabled. */
+        /** @description Body of `billing.payment_succeeded`: confirmed invoice payment, with a shape of its own. `invoice_id` works as an idempotency key. */
         WebhookBillingPaymentSucceededEvent: {
             /**
-             * @description Event type. It matches the `X-Veriko-Event` header.
+             * @description Event type. It matches the `X-Veriko-Event` header — `billing.payment_succeeded`: Charge succeeded.
              * @example billing.payment_succeeded
              * @enum {string}
              */
             event: "billing.payment_succeeded";
+            /** @description Date and time the event was emitted, in ISO 8601 UTC. It does not change across retries of the same delivery. */
             timestamp: components["schemas"]["TimestampUTC"];
             /** @description Data of the confirmed payment. */
             data: {
                 /**
-                 * @description Invoice identifier at the payment processor. It works as an idempotency key on your side.
+                 * @description Invoice identifier at the payment processor. It works as an idempotency key.
                  * @example in_1QxAbC2eZvKYlo2C
                  */
                 invoice_id: string;
                 /**
                  * Format: uuid
-                 * @description Identifier of the user who owns the endpoint.
+                 * @description Identifier of the user who owns the subscription.
                  * @example 550e8400-e29b-41d4-a716-446655440000
                  */
                 user_id: string;
                 /**
-                 * @description Plan identifier, for example `pro`; `null` when it could not be determined.
+                 * @description Unique, human-readable identifier of the plan in force when the notice is processed. `null` when it could not be determined.
                  * @example pro
                  */
-                plan_slug?: string | null;
+                plan_slug: string | null;
                 /**
                  * @description Amount paid, in the smallest unit of the currency (cents).
                  * @example 49900
                  */
                 amount_paid_minor: number;
                 /**
-                 * @description Currency of the amount, in ISO 4217.
+                 * @description Currency of the amount, in ISO 4217 and uppercase.
                  * @example MXN
                  */
                 currency: string;
-                /** @description Start of the billed period. */
-                period_start?: components["schemas"]["TimestampUTC"] | null;
-                /** @description End of the billed period. */
-                period_end?: components["schemas"]["TimestampUTC"] | null;
-                /** @description Moment the payment was confirmed. */
-                paid_at?: components["schemas"]["TimestampUTC"] | null;
+                /** @description Date and time the billed period starts, in ISO 8601 UTC. `null` when not recorded. */
+                period_start: components["schemas"]["TimestampUTC"] | null;
+                /** @description Date and time the billed period ends, in ISO 8601 UTC. `null` when not recorded. */
+                period_end: components["schemas"]["TimestampUTC"] | null;
+                /** @description Date and time the confirmed payment was recorded, in ISO 8601 UTC. */
+                paid_at: components["schemas"]["TimestampUTC"];
             };
         };
-        /** @description Body of `billing.payment_failed`: emitted when the charge of an invoice fails. `due_date` lets you work out the window to tell the user to update their card. It is not a copy of what the payment processor sends: it is a shape of its own, stable even if the processor changes version. It only produces deliveries while billing is enabled. */
+        /** @description Body of `billing.payment_failed`: failed invoice charge, with a shape of its own. `due_date` bounds the window to update the payment method. */
         WebhookBillingPaymentFailedEvent: {
             /**
-             * @description Event type. It matches the `X-Veriko-Event` header.
+             * @description Event type. It matches the `X-Veriko-Event` header — `billing.payment_failed`: Charge failed.
              * @example billing.payment_failed
              * @enum {string}
              */
             event: "billing.payment_failed";
+            /** @description Date and time the event was emitted, in ISO 8601 UTC. It does not change across retries of the same delivery. */
             timestamp: components["schemas"]["TimestampUTC"];
             /** @description Data of the failed charge. */
             data: {
                 /**
-                 * @description Invoice identifier at the payment processor. It works as an idempotency key on your side.
+                 * @description Invoice identifier at the payment processor. It repeats on every charge attempt and is not for discarding duplicates: `X-Veriko-Delivery-Id` is for that.
                  * @example in_1QxAbC2eZvKYlo2C
                  */
                 invoice_id: string;
                 /**
                  * Format: uuid
-                 * @description Identifier of the user who owns the endpoint.
+                 * @description Identifier of the user who owns the subscription.
                  * @example 550e8400-e29b-41d4-a716-446655440000
                  */
                 user_id: string;
                 /**
-                 * @description Plan identifier, for example `pro`; `null` when it could not be determined.
+                 * @description Unique, human-readable identifier of the plan in force when the notice is processed. `null` when it could not be determined.
                  * @example pro
                  */
-                plan_slug?: string | null;
+                plan_slug: string | null;
                 /**
                  * @description Amount due, in the smallest unit of the currency (cents).
                  * @example 49900
                  */
                 amount_due_minor: number;
                 /**
-                 * @description Currency of the amount, in ISO 4217.
+                 * @description Currency of the amount, in ISO 4217 and uppercase.
                  * @example MXN
                  */
                 currency: string;
-                /** @description Due date of the invoice. */
-                due_date?: components["schemas"]["TimestampUTC"] | null;
-                /** @description Start of the billed period. */
-                period_start?: components["schemas"]["TimestampUTC"] | null;
-                /** @description End of the billed period. */
-                period_end?: components["schemas"]["TimestampUTC"] | null;
+                /** @description Date and time the invoice is due, in ISO 8601 UTC. `null` when the invoice has no due date. */
+                due_date: components["schemas"]["TimestampUTC"] | null;
+                /** @description Date and time the billed period starts, in ISO 8601 UTC. `null` when not recorded. */
+                period_start: components["schemas"]["TimestampUTC"] | null;
+                /** @description Date and time the billed period ends, in ISO 8601 UTC. `null` when not recorded. */
+                period_end: components["schemas"]["TimestampUTC"] | null;
             };
         };
-        /** @description Body of `billing.trial_will_end`: emitted about 3 days before the trial period of a subscription ends. It is not a copy of what the payment processor sends: it is a shape of its own, stable even if the processor changes version. It only produces deliveries while billing is enabled. */
+        /** @description Body of `billing.trial_will_end`: trial-end warning, about 3 days before `trial_end`, with a shape of its own. */
         WebhookBillingTrialWillEndEvent: {
             /**
-             * @description Event type. It matches the `X-Veriko-Event` header.
+             * @description Event type. It matches the `X-Veriko-Event` header — `billing.trial_will_end`: Trial ending.
              * @example billing.trial_will_end
              * @enum {string}
              */
             event: "billing.trial_will_end";
+            /** @description Date and time the event was emitted, in ISO 8601 UTC. It does not change across retries of the same delivery. */
             timestamp: components["schemas"]["TimestampUTC"];
             /** @description Data of the subscription on trial. */
             data: {
@@ -7856,37 +7866,38 @@ export interface components {
                 subscription_id: string;
                 /**
                  * Format: uuid
-                 * @description Identifier of the user who owns the endpoint.
+                 * @description Identifier of the user who owns the subscription.
                  * @example 550e8400-e29b-41d4-a716-446655440000
                  */
                 user_id: string;
                 /**
-                 * @description Plan identifier, for example `pro`; `null` when it could not be determined.
+                 * @description Unique, human-readable identifier of the plan of the event subscription, not the current plan of the account.
                  * @example pro
                  */
-                plan_slug?: string | null;
-                /** @description Date the trial ends. */
-                trial_end?: components["schemas"]["TimestampUTC"] | null;
+                plan_slug: string;
+                /** @description Date and time the trial ends, in ISO 8601 UTC. `null` when not recorded. */
+                trial_end: components["schemas"]["TimestampUTC"] | null;
                 /**
-                 * @description Currency of the amount, in ISO 4217.
+                 * @description Currency of the subscription, in ISO 4217 and uppercase.
                  * @example MXN
                  */
                 currency: string;
                 /**
-                 * @description Billing interval of the subscription: `month`, `year` or `once`.
+                 * @description Billing cadence: `month` (monthly), `year` (yearly) or `once` (one-time).
                  * @example month
                  */
                 billing_interval: string;
             };
         };
-        /** @description Body of `billing.subscription_canceled`: emitted when a subscription ends up canceled. It is not a copy of what the payment processor sends: it is a shape of its own, stable even if the processor changes version. It only produces deliveries while billing is enabled. */
+        /** @description Body of `billing.subscription_canceled`: subscription canceled or ended unpaid, with a shape of its own. */
         WebhookBillingSubscriptionCanceledEvent: {
             /**
-             * @description Event type. It matches the `X-Veriko-Event` header.
+             * @description Event type. It matches the `X-Veriko-Event` header — `billing.subscription_canceled`: Subscription canceled.
              * @example billing.subscription_canceled
              * @enum {string}
              */
             event: "billing.subscription_canceled";
+            /** @description Date and time the event was emitted, in ISO 8601 UTC. It does not change across retries of the same delivery. */
             timestamp: components["schemas"]["TimestampUTC"];
             /** @description Data of the canceled subscription. */
             data: {
@@ -7897,34 +7908,38 @@ export interface components {
                 subscription_id: string;
                 /**
                  * Format: uuid
-                 * @description Identifier of the user who owns the endpoint.
+                 * @description Identifier of the user who owns the subscription.
                  * @example 550e8400-e29b-41d4-a716-446655440000
                  */
                 user_id: string;
                 /**
-                 * @description Plan identifier, for example `pro`; `null` when it could not be determined.
+                 * @description Unique, human-readable identifier of the plan of the event subscription, not the current plan of the account.
                  * @example pro
                  */
-                plan_slug?: string | null;
-                /** @description Moment of the cancellation. */
-                canceled_at?: components["schemas"]["TimestampUTC"] | null;
-                /** @description End of the current period. */
-                current_period_end?: components["schemas"]["TimestampUTC"] | null;
+                plan_slug: string;
+                /** @description Date and time of the recorded cancellation, in ISO 8601 UTC. `null` when the closure does not carry it. */
+                canceled_at: components["schemas"]["TimestampUTC"] | null;
+                /** @description Date and time the current period ends, in ISO 8601 UTC. */
+                current_period_end: components["schemas"]["TimestampUTC"];
                 /**
-                 * @description `true` if the cancellation was scheduled for the end of the current period.
+                 * @description `true` when the cancellation was scheduled for the end of the current period.
                  * @example false
                  */
                 cancel_at_period_end: boolean;
             };
         };
-        /** @description Body of `billing.invoice_upcoming`: informational notice ahead of the charge. The invoice does not exist yet at the payment processor, so it carries no `invoice_id`. It is not a copy of what the payment processor sends: it is a shape of its own, stable even if the processor changes version. It only produces deliveries while billing is enabled. */
+        /**
+         * @description Body of `billing.invoice_upcoming`: informational notice ahead of the charge, with a shape of its own. The
+         *     invoice does not exist yet at the payment processor, so it carries no `invoice_id`.
+         */
         WebhookBillingInvoiceUpcomingEvent: {
             /**
-             * @description Event type. It matches the `X-Veriko-Event` header.
+             * @description Event type. It matches the `X-Veriko-Event` header — `billing.invoice_upcoming`: Invoice upcoming.
              * @example billing.invoice_upcoming
              * @enum {string}
              */
             event: "billing.invoice_upcoming";
+            /** @description Date and time the event was emitted, in ISO 8601 UTC. It does not change across retries of the same delivery. */
             timestamp: components["schemas"]["TimestampUTC"];
             /** @description Data of the upcoming charge. */
             data: {
@@ -7935,37 +7950,38 @@ export interface components {
                 subscription_id: string | null;
                 /**
                  * Format: uuid
-                 * @description Identifier of the user who owns the endpoint.
+                 * @description Identifier of the user who owns the subscription.
                  * @example 550e8400-e29b-41d4-a716-446655440000
                  */
                 user_id: string;
                 /**
-                 * @description Plan identifier, for example `pro`; `null` when it could not be determined.
+                 * @description Unique, human-readable identifier of the plan in force when the notice is processed. `null` when it could not be determined.
                  * @example pro
                  */
-                plan_slug?: string | null;
+                plan_slug: string | null;
                 /**
                  * @description Amount to be charged, in the smallest unit of the currency (cents).
                  * @example 49900
                  */
                 amount_due_minor: number;
                 /**
-                 * @description Currency of the amount, in ISO 4217.
+                 * @description Currency of the amount, in ISO 4217 and uppercase.
                  * @example MXN
                  */
                 currency: string;
-                /** @description Expected date of the next charge attempt. */
-                next_payment_attempt?: components["schemas"]["TimestampUTC"] | null;
+                /** @description Expected date and time of the next charge attempt, in ISO 8601 UTC. `null` when the processor does not announce it. */
+                next_payment_attempt: components["schemas"]["TimestampUTC"] | null;
             };
         };
         /** @description Body of the test delivery that `POST /v1/webhooks/{id}/test` sends. It does not count towards automatic deactivation and is not retried. */
         WebhookTestEvent: {
             /**
-             * @description Event type. It matches the `X-Veriko-Event` header.
+             * @description Event type. It matches the `X-Veriko-Event` header — `test`: Test send.
              * @example test
              * @enum {string}
              */
             event: "test";
+            /** @description Date and time the event was emitted, in ISO 8601 UTC. It does not change across retries of the same delivery. */
             timestamp: components["schemas"]["TimestampUTC"];
             data: components["schemas"]["JsonApiResourceBase"] & {
                 /**
@@ -7982,7 +7998,7 @@ export interface components {
                 /** @description Test data. */
                 attributes: {
                     /**
-                     * @description Fixed text that identifies the delivery as a test.
+                     * @description Text that identifies the delivery as a test and includes the platform name.
                      * @example Este es un webhook de prueba de Veriko.
                      */
                     message: string;
@@ -8195,6 +8211,93 @@ export interface components {
             };
         };
         /**
+         * @description The `POST` or `PUT` request does not declare a supported
+         *     `Content-Type` (`unsupported_media_type`): `application/json` or
+         *     `multipart/form-data` is accepted.
+         *
+         *     Each operation documents its exceptions (authorization form, raw email, and
+         *     CI delivery).
+         * @example {
+         *       "errors": [
+         *         {
+         *           "detail": "The content type must be `application/json` or `multipart/form-data`."
+         *         }
+         *       ]
+         *     }
+         */
+        UnsupportedMediaType: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                /**
+                 * @example {
+                 *       "errors": [
+                 *         {
+                 *           "status": "415",
+                 *           "code": "unsupported_media_type",
+                 *           "detail": "El tipo de contenido debe ser `application/json` o `multipart/form-data`."
+                 *         }
+                 *       ],
+                 *       "meta": {
+                 *         "version": "1.415.1"
+                 *       }
+                 *     }
+                 */
+                "application/json": components["schemas"]["ErrorResponse"];
+            };
+        };
+        /**
+         * @description `maintenance`: This part of the service is under maintenance and the
+         *     operation is unavailable until it ends. The `detail` is always in
+         *     English; the same text in Spanish is in `meta.detail_es`.
+         *
+         *     With it come `meta.component` or `meta.surface`, depending on the
+         *     cut, and `meta.ends_at` with the planned end or `null`. The
+         *     `Retry-After` header indicates the seconds to wait before retrying.
+         * @example {
+         *       "errors": [
+         *         {
+         *           "detail": "This part of the service is under scheduled maintenance. Please try again later."
+         *         }
+         *       ]
+         *     }
+         */
+        Maintenance: {
+            headers: {
+                /** @description Seconds to wait before retrying, between 60 and 3600 depending on the planned end; 300 when there is no planned end. */
+                "Retry-After"?: number;
+                [name: string]: unknown;
+            };
+            content: {
+                /**
+                 * @example {
+                 *       "errors": [
+                 *         {
+                 *           "status": "503",
+                 *           "code": "maintenance",
+                 *           "detail": "This part of the service is under scheduled maintenance. Please try again later."
+                 *         }
+                 *       ],
+                 *       "meta": {
+                 *         "version": "1.274.4",
+                 *         "api_version": "v1",
+                 *         "request_id": "a7b8c9d0e1f2a3b4c5d6e7f8",
+                 *         "datetime": {
+                 *           "timezone": "UTC",
+                 *           "format": "ISO 8601"
+                 *         },
+                 *         "detail_es": "Esta parte del servicio está en mantenimiento programado. Vuelve a intentarlo más tarde.",
+                 *         "component": null,
+                 *         "ends_at": null,
+                 *         "surface": "api"
+                 *       }
+                 *     }
+                 */
+                "application/json": components["schemas"]["ErrorResponse"];
+            };
+        };
+        /**
          * @description A request with the same `Idempotency-Key` is still being processed for the same organization and endpoint. The `Retry-After` header and `meta.retry_after` indicate the number of seconds to wait before retrying with the same key.
          * @example {
          *       "errors": [
@@ -8350,46 +8453,6 @@ export interface components {
                 "application/json": components["schemas"]["ErrorResponse"];
             };
         };
-        /**
-         * @description The `POST` or `PUT` request does not declare a supported
-         *     `Content-Type` (`unsupported_media_type`): `application/json` or
-         *     `multipart/form-data` is accepted.
-         *
-         *     Each operation documents its exceptions (authorization form, raw email, and
-         *     CI delivery).
-         *
-         *     The emitted `detail` says "must be JSON" even though
-         *     `multipart/form-data` is also accepted.
-         * @example {
-         *       "errors": [
-         *         {
-         *           "detail": "The content type must be JSON."
-         *         }
-         *       ]
-         *     }
-         */
-        UnsupportedMediaType: {
-            headers: {
-                [name: string]: unknown;
-            };
-            content: {
-                /**
-                 * @example {
-                 *       "errors": [
-                 *         {
-                 *           "status": "415",
-                 *           "code": "unsupported_media_type",
-                 *           "detail": "El tipo de contenido debe ser JSON."
-                 *         }
-                 *       ],
-                 *       "meta": {
-                 *         "version": "1.415.1"
-                 *       }
-                 *     }
-                 */
-                "application/json": components["schemas"]["ErrorResponse"];
-            };
-        };
     };
     parameters: {
         /**
@@ -8397,19 +8460,25 @@ export interface components {
          *     guarantees the request is processed **exactly once** within a 24-hour
          *     TTL, scoped to the active organization, the endpoint and the key.
          *
-         *     A retry with the same key and the same body returns the stored
+         *     A retry with the same key, body and query string returns the stored
          *     response with `Idempotent-Replayed: true`, without running the
          *     operation again or re-firing webhooks.
          *
-         *     The same key with a different body responds `422`
+         *     The same key with a different body or query string responds `422`
          *     `idempotency_key_reused`; with a request in flight, `409`
          *     `idempotency_key_in_progress`; with an invalid format, `400`
          *     `invalid_idempotency_key`.
          *
-         *     `5xx`, `429`, `408`, `401` and `403` responses are not stored: the
-         *     retry is processed for real. The other `4xx` responses from the
-         *     operation (`400`, `404`, `409`, `422`, among others) are stored and
-         *     replayed.
+         *     Before answering with the stored response, the operation's access method
+         *     and permission are checked again: if they no longer hold, the answer is
+         *     `401` or `403`. A key created by another person in the organization
+         *     responds `422` `idempotency_key_reused`.
+         *
+         *     `5xx`, `429`, `428`, `412`, `408`, `401` and `403` responses are not
+         *     stored: the retry is processed for real, so after a `412` or a `428` you
+         *     can fix `If-Match` and retry with the same key. The other `4xx` responses
+         *     from the operation (`400`, `404`, `409`, `422`, among others) are stored
+         *     and replayed.
          */
         IdempotencyKeyHeader: string;
         /**
@@ -8443,18 +8512,22 @@ export interface components {
          *     data is not sent again.
          */
         IfNoneMatchHeader: string;
-        /** @description Classic delivery signature: `sha256=` followed by the HMAC-SHA256, in hexadecimal, of the body exactly as received, computed with the endpoint secret. Compare it in constant time. */
+        /** @description Classic signature: `sha256=` plus the hexadecimal HMAC-SHA256 of the exact body, with the endpoint secret. It carries no timestamp; comparison must be constant-time. */
         WebhookSignatureHeader: string;
-        /** @description Delivery signature that includes the attempt time: `t=<Unix seconds>,v1=<hex>`, where `v1` is the HMAC-SHA256 of `<t>.<body>` with the endpoint secret. Each retry carries its own `t`; the recommended tolerance window is 5 minutes against `t`, not against the `timestamp` field of the body. */
+        /** @description Signature with the attempt time: `t=<unix_seconds>,v1=<hex>`, where `t` is the attempt time in Unix seconds and `v1` is the HMAC-SHA256 of `<t>.<body>` (the time, a dot and the body) with the endpoint secret. Each retry carries its own `t`; the recommended tolerance is 5 minutes against `t`. */
         WebhookSignatureTimestampedHeader: string;
-        /** @description Only during the 24 hours after the secret is regenerated: the same timestamped signature, with the same `t`, computed with the previous secret. It lets the receiver keep verifying deliveries while it adopts the new secret; outside that window it is not sent. */
+        /** @description Only during the grace period after the secret is regenerated, 24 hours by default: the same timestamped signature with the same `t`, computed with the previous secret. Outside the grace period it is not sent. */
         WebhookSignatureOldHeader: string;
-        /** @description Event type that originated the delivery, for example `validation.completed`. It is the same value as the `event` field of the body. */
-        WebhookEventHeader: string;
-        /** @description Delivery identifier, the same one `GET /v1/webhooks/{id}/deliveries` shows. It stays stable across the retries of one delivery: use it to discard duplicates. */
+        /** @description Event type of the delivery; it matches the `event` field of the body — `billing.invoice_upcoming`: Invoice upcoming; `billing.payment_failed`: Charge failed; `billing.payment_succeeded`: Charge succeeded; `billing.subscription_canceled`: Subscription canceled; `billing.trial_will_end`: Trial ending; `test`: Test send; `validation.completed`: Verdict; `validation.error`: Failure; `validation.failed`: Rejection; `validation.retry.exhausted`: Retries exhausted; `validation.retry.resolved`: Retry resolved; `validation.retry.scheduled`: Retry scheduled; `validation.returned`: Return. */
+        WebhookEventHeader: "billing.invoice_upcoming" | "billing.payment_failed" | "billing.payment_succeeded" | "billing.subscription_canceled" | "billing.trial_will_end" | "test" | "validation.completed" | "validation.error" | "validation.failed" | "validation.retry.exhausted" | "validation.retry.resolved" | "validation.retry.scheduled" | "validation.returned";
+        /** @description Numeric delivery identifier, stable across its retries and visible in the delivery history. It serves to discard duplicates. */
         WebhookDeliveryIdHeader: string;
-        /** @description Send time of this attempt, in ISO 8601 UTC with a `Z` suffix. It is not signed: to discard an old delivery that someone replays, use `t` from the timestamped signature. */
+        /** @description Date and time this attempt was sent, in ISO 8601 UTC. It is not signed: against old replays, `t` from the timestamped signature prevails. */
         WebhookTimestampHeader: string;
+        /** @description Content type of the delivery body — `application/json; charset=utf-8`: Always JSON in UTF-8. */
+        WebhookContentTypeHeader: "application/json; charset=utf-8";
+        /** @description Agent sending the delivery; by default, `Veriko-Webhook/1.0`. */
+        WebhookUserAgentHeader: string;
     };
     requestBodies: never;
     headers: never;
@@ -8524,19 +8597,25 @@ export interface operations {
                  *     guarantees the request is processed **exactly once** within a 24-hour
                  *     TTL, scoped to the active organization, the endpoint and the key.
                  *
-                 *     A retry with the same key and the same body returns the stored
+                 *     A retry with the same key, body and query string returns the stored
                  *     response with `Idempotent-Replayed: true`, without running the
                  *     operation again or re-firing webhooks.
                  *
-                 *     The same key with a different body responds `422`
+                 *     The same key with a different body or query string responds `422`
                  *     `idempotency_key_reused`; with a request in flight, `409`
                  *     `idempotency_key_in_progress`; with an invalid format, `400`
                  *     `invalid_idempotency_key`.
                  *
-                 *     `5xx`, `429`, `408`, `401` and `403` responses are not stored: the
-                 *     retry is processed for real. The other `4xx` responses from the
-                 *     operation (`400`, `404`, `409`, `422`, among others) are stored and
-                 *     replayed.
+                 *     Before answering with the stored response, the operation's access method
+                 *     and permission are checked again: if they no longer hold, the answer is
+                 *     `401` or `403`. A key created by another person in the organization
+                 *     responds `422` `idempotency_key_reused`.
+                 *
+                 *     `5xx`, `429`, `428`, `412`, `408`, `401` and `403` responses are not
+                 *     stored: the retry is processed for real, so after a `412` or a `428` you
+                 *     can fix `If-Match` and retry with the same key. The other `4xx` responses
+                 *     from the operation (`400`, `404`, `409`, `422`, among others) are stored
+                 *     and replayed.
                  */
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKeyHeader"];
             };
@@ -8594,7 +8673,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             409: components["responses"]["IdempotencyKeyInProgress"];
             413: components["responses"]["PayloadTooLarge"];
-            /** @description The request data is invalid. It responds with an HTTP status `422` (with `code` in the body). Codes for this operation: `account_and_candidates_mutually_exclusive`, `candidate_accounts_invalid`, `alias_conflict`; the rest are in {% concept slug="errors-taxonomy" %}the error taxonomy{% /concept %}. No `preflight_failed` rejection consumes quota. A format `422` does not spend quota, but it does count toward the per-minute request limit. */
+            /** @description The request data is invalid. It responds with an HTTP status `422` (with `code` in the body). Codes for this operation: `account_and_candidates_mutually_exclusive`, `candidate_accounts_invalid`, `alias_conflict`; the rest are in {% concept slug="errors-taxonomy" %}the error taxonomy{% /concept %}. No `preflight_failed` rejection consumes quota. A format `422` does not spend quota, but it does count toward the per-minute request limit. `async` sent as a list (`async[]=`) responds `invalid_filter`. */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -8686,19 +8765,25 @@ export interface operations {
                  *     guarantees the request is processed **exactly once** within a 24-hour
                  *     TTL, scoped to the active organization, the endpoint and the key.
                  *
-                 *     A retry with the same key and the same body returns the stored
+                 *     A retry with the same key, body and query string returns the stored
                  *     response with `Idempotent-Replayed: true`, without running the
                  *     operation again or re-firing webhooks.
                  *
-                 *     The same key with a different body responds `422`
+                 *     The same key with a different body or query string responds `422`
                  *     `idempotency_key_reused`; with a request in flight, `409`
                  *     `idempotency_key_in_progress`; with an invalid format, `400`
                  *     `invalid_idempotency_key`.
                  *
-                 *     `5xx`, `429`, `408`, `401` and `403` responses are not stored: the
-                 *     retry is processed for real. The other `4xx` responses from the
-                 *     operation (`400`, `404`, `409`, `422`, among others) are stored and
-                 *     replayed.
+                 *     Before answering with the stored response, the operation's access method
+                 *     and permission are checked again: if they no longer hold, the answer is
+                 *     `401` or `403`. A key created by another person in the organization
+                 *     responds `422` `idempotency_key_reused`.
+                 *
+                 *     `5xx`, `429`, `428`, `412`, `408`, `401` and `403` responses are not
+                 *     stored: the retry is processed for real, so after a `412` or a `428` you
+                 *     can fix `If-Match` and retry with the same key. The other `4xx` responses
+                 *     from the operation (`400`, `404`, `409`, `422`, among others) are stored
+                 *     and replayed.
                  */
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKeyHeader"];
             };
@@ -8756,7 +8841,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             409: components["responses"]["IdempotencyKeyInProgress"];
             413: components["responses"]["PayloadTooLarge"];
-            /** @description The image or request data is invalid. It responds with an HTTP status `422` (with `code` in the body). Codes for this operation: `account_and_candidates_mutually_exclusive`, `candidate_accounts_invalid`, `alias_conflict`, `invalid_retain_image`; the rest are in {% concept slug="errors-taxonomy" %}the error taxonomy{% /concept %}. */
+            /** @description The image or request data is invalid. It responds with an HTTP status `422` (with `code` in the body). Codes for this operation: `account_and_candidates_mutually_exclusive`, `candidate_accounts_invalid`, `alias_conflict`, `invalid_retain_image`; the rest are in {% concept slug="errors-taxonomy" %}the error taxonomy{% /concept %}. `async` sent as a list (`async[]=`) responds `invalid_filter`. */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -8931,7 +9016,7 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
-            /** @description A filter could not be applied (code `invalid_filter`): unsupported value in `retry_state`, `playground`, or `amount_min`/`amount_max` with an unrecognized format; or the wrong type in `from`, `to`, `search`, `bank`, or `batch_id` (for example, sent as a list `from[]=`). */
+            /** @description A filter could not be applied (code `invalid_filter`): unsupported value in `retry_state`, `playground`, or `amount_min`/`amount_max` with an unrecognized format; or the wrong type in `status`, `type`, `playground`, `from`, `to`, `search`, `bank`, or `batch_id` (for example, sent as a list `from[]=`). */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -9035,7 +9120,7 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
-            /** @description A filter carries a value outside its allowed list. The code is `invalid_filter` and the `detail` names the parameter. */
+            /** @description A filter carries a value outside its allowed list. The code is `invalid_filter` and the `detail` names the parameter. Also when a text parameter arrives as a list (for example `status[]=`). */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -9150,7 +9235,7 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
-            /** @description A filter carries a value outside its allowed list. The code is `invalid_filter` and the `detail` names the parameter. */
+            /** @description A filter carries a value outside its allowed list. The code is `invalid_filter` and the `detail` names the parameter. Also when a text parameter arrives as a list (for example `status[]=` or `format[]=`). */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -9569,19 +9654,25 @@ export interface operations {
                  *     guarantees the request is processed **exactly once** within a 24-hour
                  *     TTL, scoped to the active organization, the endpoint and the key.
                  *
-                 *     A retry with the same key and the same body returns the stored
+                 *     A retry with the same key, body and query string returns the stored
                  *     response with `Idempotent-Replayed: true`, without running the
                  *     operation again or re-firing webhooks.
                  *
-                 *     The same key with a different body responds `422`
+                 *     The same key with a different body or query string responds `422`
                  *     `idempotency_key_reused`; with a request in flight, `409`
                  *     `idempotency_key_in_progress`; with an invalid format, `400`
                  *     `invalid_idempotency_key`.
                  *
-                 *     `5xx`, `429`, `408`, `401` and `403` responses are not stored: the
-                 *     retry is processed for real. The other `4xx` responses from the
-                 *     operation (`400`, `404`, `409`, `422`, among others) are stored and
-                 *     replayed.
+                 *     Before answering with the stored response, the operation's access method
+                 *     and permission are checked again: if they no longer hold, the answer is
+                 *     `401` or `403`. A key created by another person in the organization
+                 *     responds `422` `idempotency_key_reused`.
+                 *
+                 *     `5xx`, `429`, `428`, `412`, `408`, `401` and `403` responses are not
+                 *     stored: the retry is processed for real, so after a `412` or a `428` you
+                 *     can fix `If-Match` and retry with the same key. The other `4xx` responses
+                 *     from the operation (`400`, `404`, `409`, `422`, among others) are stored
+                 *     and replayed.
                  */
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKeyHeader"];
             };
@@ -10030,19 +10121,25 @@ export interface operations {
                  *     guarantees the request is processed **exactly once** within a 24-hour
                  *     TTL, scoped to the active organization, the endpoint and the key.
                  *
-                 *     A retry with the same key and the same body returns the stored
+                 *     A retry with the same key, body and query string returns the stored
                  *     response with `Idempotent-Replayed: true`, without running the
                  *     operation again or re-firing webhooks.
                  *
-                 *     The same key with a different body responds `422`
+                 *     The same key with a different body or query string responds `422`
                  *     `idempotency_key_reused`; with a request in flight, `409`
                  *     `idempotency_key_in_progress`; with an invalid format, `400`
                  *     `invalid_idempotency_key`.
                  *
-                 *     `5xx`, `429`, `408`, `401` and `403` responses are not stored: the
-                 *     retry is processed for real. The other `4xx` responses from the
-                 *     operation (`400`, `404`, `409`, `422`, among others) are stored and
-                 *     replayed.
+                 *     Before answering with the stored response, the operation's access method
+                 *     and permission are checked again: if they no longer hold, the answer is
+                 *     `401` or `403`. A key created by another person in the organization
+                 *     responds `422` `idempotency_key_reused`.
+                 *
+                 *     `5xx`, `429`, `428`, `412`, `408`, `401` and `403` responses are not
+                 *     stored: the retry is processed for real, so after a `412` or a `428` you
+                 *     can fix `If-Match` and retry with the same key. The other `4xx` responses
+                 *     from the operation (`400`, `404`, `409`, `422`, among others) are stored
+                 *     and replayed.
                  */
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKeyHeader"];
             };
@@ -10132,7 +10229,7 @@ export interface operations {
             };
             410: components["responses"]["ValidationPurged"];
             413: components["responses"]["PayloadTooLarge"];
-            /** @description Invalid policy or precondition not met. `retry_policy_invalid`, the shape, range, or outcome is not allowed; `retry_not_supported_for_bulk`, the validation came from an import; `retry_not_applicable`, its status is outside the three that admit a retry (`not_found`, `cep_unavailable`, `error`) or it changed meanwhile; `retry_already_resolved`, the cycle already closed; `retry_age_exceeded`, the validation is older than `max_age_seconds`; `retry_pending_cap_exceeded`, the account hit its pending cap or its 24-hour dispatched cap; `reactivation_cap_exceeded`, that validation hit its reactivation cap. */
+            /** @description Invalid policy or precondition not met. `retry_policy_invalid`, the shape, range, or outcome is not allowed; `retry_not_supported_for_bulk`, the validation came from an import; `retry_not_applicable`, its status is outside the three that admit a retry (`not_found`, `cep_unavailable`, `error`) or it changed meanwhile; `retry_already_resolved`, the cycle already closed (a resolved cycle normally responds `retry_not_applicable`, because the status is checked first); `retry_age_exceeded`, the validation is older than `max_age_seconds`; `retry_pending_cap_exceeded`, the account hit its pending cap or its 24-hour dispatched cap; `reactivation_cap_exceeded`, that validation hit its reactivation cap. */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -10153,19 +10250,25 @@ export interface operations {
                  *     guarantees the request is processed **exactly once** within a 24-hour
                  *     TTL, scoped to the active organization, the endpoint and the key.
                  *
-                 *     A retry with the same key and the same body returns the stored
+                 *     A retry with the same key, body and query string returns the stored
                  *     response with `Idempotent-Replayed: true`, without running the
                  *     operation again or re-firing webhooks.
                  *
-                 *     The same key with a different body responds `422`
+                 *     The same key with a different body or query string responds `422`
                  *     `idempotency_key_reused`; with a request in flight, `409`
                  *     `idempotency_key_in_progress`; with an invalid format, `400`
                  *     `invalid_idempotency_key`.
                  *
-                 *     `5xx`, `429`, `408`, `401` and `403` responses are not stored: the
-                 *     retry is processed for real. The other `4xx` responses from the
-                 *     operation (`400`, `404`, `409`, `422`, among others) are stored and
-                 *     replayed.
+                 *     Before answering with the stored response, the operation's access method
+                 *     and permission are checked again: if they no longer hold, the answer is
+                 *     `401` or `403`. A key created by another person in the organization
+                 *     responds `422` `idempotency_key_reused`.
+                 *
+                 *     `5xx`, `429`, `428`, `412`, `408`, `401` and `403` responses are not
+                 *     stored: the retry is processed for real, so after a `412` or a `428` you
+                 *     can fix `If-Match` and retry with the same key. The other `4xx` responses
+                 *     from the operation (`400`, `404`, `409`, `422`, among others) are stored
+                 *     and replayed.
                  */
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKeyHeader"];
             };
@@ -10460,9 +10563,9 @@ export interface operations {
                     "Retry-After"?: number;
                     /** @description Configured request cap for this bucket. It is emitted on every 429 and, on the authenticated API, also on successful responses, where it is the per-key cap of the account plan. */
                     "X-RateLimit-Limit"?: number;
-                    /** @description Requests remaining in the current window. Always 0 at the moment of the 429; on a successful response of the authenticated API it is what is left of the per-key cap. */
+                    /** @description Requests remaining in the current window. It is 0 on `rate_limit_exceeded`; on `recheck_rate_limited` the `X-RateLimit-*` headers describe the general limit. On a successful response of the authenticated API it is what is left of the per-key cap. */
                     "X-RateLimit-Remaining"?: number;
-                    /** @description Absolute Unix epoch (seconds) when the window resets. Emitted on every 429, alongside Retry-After, and on successful responses of the authenticated API. */
+                    /** @description Absolute Unix epoch (seconds) when the window resets. Emitted on every 429, alongside Retry-After, and on successful responses of the authenticated API. On `recheck_rate_limited` it is that of the general window, not of this validation's wait (`Retry-After` gives that one). */
                     "X-RateLimit-Reset"?: number;
                     [name: string]: unknown;
                 };
@@ -10977,17 +11080,17 @@ export interface operations {
         parameters: {
             query?: {
                 /**
-                 * @description Archived filter: empty or omitted = all; `0` = active only; `1` = archived only. Same contract as `GET /v1/beneficiaries`.
+                 * @description Filter — Archived; empty or omitted = all — `0`: Active only; `1`: Archived only. `false` and `no` equal `0`; `true` and `yes` equal `1`. Any other value is read as omitted.
                  * @example 0
                  */
                 with_archived?: "" | "0" | "1";
                 /**
-                 * @description Output format. `csv` by default; `xlsx` produces a spreadsheet. Any other value is served as `csv`.
+                 * @description Filter — File format: `xlsx` produces a spreadsheet; any other value, `csv` included, is served as CSV. Sent as a list (`format[]=xlsx`), it is also served as CSV. Case-sensitive.
                  * @example csv
                  */
-                format?: "csv" | "xlsx";
+                format?: string;
                 /**
-                 * @description Trims the number of rows in the file. It only lowers the cap: a value above 100,000, or below 1, leaves the default cap in place.
+                 * @description Filter — Trims the rows in the file. It only lowers the 100,000 cap: a value of 100,000 or more, or below 1, leaves that cap.
                  * @example 500
                  */
                 limit?: number;
@@ -11009,44 +11112,50 @@ export interface operations {
                 };
                 content: {
                     "text/csv": string;
-                    "application/octet-stream": string;
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": string;
                 };
             };
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             429: components["responses"]["RateLimited"];
+            503: components["responses"]["Maintenance"];
         };
     };
     listBeneficiaries: {
         parameters: {
             query?: {
                 /**
-                 * @description Page requested, starting at 1.
+                 * @description Filter — Page requested, starting at 1. Values below 1 are read as 1.
                  * @example 1
                  */
                 page?: number;
                 /**
-                 * @description How many beneficiaries each page carries (capped at 100).
+                 * @description Filter — How many beneficiaries each page carries. Values outside 1–100 are clamped to that range.
                  * @example 50
                  */
                 per_page?: number;
                 /**
-                 * @description Searches the alias, the bank name, or the account number (with or without separators). Case-insensitive; `%` and `_` are matched literally.
+                 * @description Filter — Searches the alias, the bank name, or the account number.
+                 *     The digits in the value are joined and also searched in the
+                 *     account number. Case-insensitive; `%` and `_` are matched
+                 *     literally. The value `0` also filters.
+                 *
+                 *     A longer value is trimmed to 100 characters.
                  * @example Proveedor ABC
                  */
                 q?: string;
                 /**
-                 * @description Bank keys (SPEI/Banxico), comma-separated; only beneficiaries of those banks are returned. Unsupported keys are ignored.
+                 * @description Filter — Bank keys (SPEI/Banxico) of 1 to 5 digits, comma-separated; only beneficiaries of those banks are returned. Unsupported keys are ignored; if none is supported, the filter does not narrow.
                  * @example 40012,40002
                  */
                 banks?: string;
                 /**
-                 * @description Creation day (`YYYY-MM-DD`) in the authenticated user's time zone. An impossible date is ignored.
+                 * @description Filter — Creation day: the first 10 characters (`YYYY-MM-DD`) are read in the authenticated account's time zone. An impossible date is ignored; in another format it can return an empty list.
                  * @example 2026-04-01
                  */
                 date?: string;
                 /**
-                 * @description Archived filter: empty or omitted = all; `0` = active only; `1` = archived only.
+                 * @description Filter — Archived; empty or omitted = all — `0`: Active only; `1`: Archived only. `false` and `no` equal `0`; `true` and `yes` equal `1`. Any other value is read as omitted.
                  * @example 0
                  */
                 with_archived?: "" | "0" | "1";
@@ -11078,6 +11187,7 @@ export interface operations {
                 };
             };
             429: components["responses"]["RateLimited"];
+            503: components["responses"]["Maintenance"];
         };
     };
     createBeneficiary: {
@@ -11118,6 +11228,10 @@ export interface operations {
                      *         "version": "1.47.0",
                      *         "api_version": "v1",
                      *         "request_id": "c3d4e5f6a7b8c9d0e1f2a3b4",
+                     *         "datetime": {
+                     *           "timezone": "UTC",
+                     *           "format": "ISO 8601"
+                     *         },
                      *         "reactivated": true
                      *       }
                      *     }
@@ -11146,7 +11260,8 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             413: components["responses"]["PayloadTooLarge"];
-            /** @description The account failed validation, or the request hit a cap. The possible codes are `account_number_required`, `account_number_invalid_type`, `label_invalid_type`, `invalid_account_format`, `invalid_account_length`, `invalid_clabe_checksum`, `invalid_card_luhn`, `clabe_prefix_not_recognized`, `bank_code_required_for_phone`, `invalid_bank_code`, `bank_not_in_spei_catalog`, `max_length_exceeded`, `beneficiary_already_registered` and `plan_cap_exceeded`. `account_number_invalid_type` and `label_invalid_type` fire when the field arrives as a type other than a string. Every field-level error carries `source.pointer`. */
+            415: components["responses"]["UnsupportedMediaType"];
+            /** @description Possible codes: `validation_error`, `account_number_required`, `account_number_invalid_type`, `label_invalid_type`, `invalid_account_format`, `invalid_account_length`, `invalid_clabe_checksum`, `invalid_card_luhn`, `clabe_prefix_not_recognized`, `bank_code_required_for_phone`, `invalid_bank_code`, `bank_not_in_spei_catalog`, `max_length_exceeded`, `beneficiary_already_registered`, `plan_cap_exceeded` and `invalid_field_type`. The `source.pointer` goes on the field entries, from `errors[1]` on; `errors[0]` is the summary, without `source`. */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -11156,6 +11271,7 @@ export interface operations {
                 };
             };
             429: components["responses"]["RateLimited"];
+            503: components["responses"]["Maintenance"];
         };
     };
     updateBeneficiary: {
@@ -11164,7 +11280,7 @@ export interface operations {
             header?: never;
             path: {
                 /**
-                 * @description Numeric beneficiary ID.
+                 * @description Numeric beneficiary ID. An `id` that is not digits only answers `404` (`not_found`).
                  * @example 42
                  */
                 id: number;
@@ -11201,7 +11317,11 @@ export interface operations {
                      *       "meta": {
                      *         "version": "1.47.0",
                      *         "api_version": "v1",
-                     *         "request_id": "c9d0e1f2a3b4c5d6e7f8a9b0"
+                     *         "request_id": "c9d0e1f2a3b4c5d6e7f8a9b0",
+                     *         "datetime": {
+                     *           "timezone": "UTC",
+                     *           "format": "ISO 8601"
+                     *         }
                      *       }
                      *     }
                      */
@@ -11246,7 +11366,11 @@ export interface operations {
                      *       "meta": {
                      *         "version": "1.193.0",
                      *         "api_version": "v1",
-                     *         "request_id": "f77fb1063e18"
+                     *         "request_id": "f77fb1063e18f77fb1063e18",
+                     *         "datetime": {
+                     *           "timezone": "UTC",
+                     *           "format": "ISO 8601"
+                     *         }
                      *       }
                      *     }
                      */
@@ -11254,7 +11378,8 @@ export interface operations {
                 };
             };
             413: components["responses"]["PayloadTooLarge"];
-            /** @description The body failed validation. Possible codes are `no_valid_fields`, `invalid_account_format`, `invalid_account_length`, `invalid_clabe_checksum`, `invalid_card_luhn`, `clabe_prefix_not_recognized`, `bank_code_required_for_phone`, `invalid_bank_code`, `bank_not_in_spei_catalog`, `max_length_exceeded`, `beneficiary_already_registered`, `account_number_invalid_type`, and `label_invalid_type`. The last two fire when `account_number` or `label` arrive as a type other than a string (a number or an array, for instance). Every field-level error carries `source.pointer`. */
+            415: components["responses"]["UnsupportedMediaType"];
+            /** @description Possible codes: `validation_error`, `no_valid_fields`, `invalid_account_format`, `invalid_account_length`, `invalid_clabe_checksum`, `invalid_card_luhn`, `clabe_prefix_not_recognized`, `bank_code_required_for_phone`, `invalid_bank_code`, `bank_not_in_spei_catalog`, `max_length_exceeded`, `beneficiary_already_registered`, `account_number_invalid_type`, `label_invalid_type`, and `invalid_field_type`. The `source.pointer` goes on the field entries, from `errors[1]` on; `errors[0]` is the summary, without `source`. */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -11264,6 +11389,7 @@ export interface operations {
                 };
             };
             429: components["responses"]["RateLimited"];
+            503: components["responses"]["Maintenance"];
         };
     };
     deleteBeneficiary: {
@@ -11272,7 +11398,7 @@ export interface operations {
             header?: never;
             path: {
                 /**
-                 * @description Numeric beneficiary ID.
+                 * @description Numeric beneficiary ID. An `id` that is not digits only answers `404` (`not_found`).
                  * @example 42
                  */
                 id: number;
@@ -11317,7 +11443,11 @@ export interface operations {
                      *       "meta": {
                      *         "version": "1.193.0",
                      *         "api_version": "v1",
-                     *         "request_id": "cbf7884afa5f"
+                     *         "request_id": "cbf7884afa5fcbf7884afa5f",
+                     *         "datetime": {
+                     *           "timezone": "UTC",
+                     *           "format": "ISO 8601"
+                     *         }
                      *       }
                      *     }
                      */
@@ -11325,18 +11455,22 @@ export interface operations {
                 };
             };
             429: components["responses"]["RateLimited"];
+            503: components["responses"]["Maintenance"];
         };
     };
     validateAccount: {
         parameters: {
             query: {
                 /**
-                 * @description Account digits (complete or partial). CLABE, card or phone. Minimum 1 digit, maximum 19.
+                 * @description Complete or partial account. Non-digit characters are stripped; with no digits at all, the result is `unknown`. Sent as a list (`account[]=...`), it counts as missing: `400` (`query_param_account_required`).
                  * @example 012180004412345678
                  */
                 account: string;
                 /**
-                 * @description Forces the input interpretation instead of auto-detecting by length. `clabe` resolves the bank by prefix even for a partial CLABE (without mistaking it for a card); `bin` looks up a 6–8 digit BIN in the local directory (cache-only, no network). Omit for auto-detection.
+                 * @description Filter — Forces the interpretation: `clabe` resolves the bank by prefix even when incomplete; `bin` looks
+                 *     up a 6–8 digit BIN in the local directory only.
+                 *
+                 *     Any other value, or omitting it, auto-detects. Read case-insensitively.
                  * @example clabe
                  */
                 type?: "clabe" | "bin";
@@ -11383,7 +11517,11 @@ export interface operations {
                      *       "meta": {
                      *         "version": "1.47.0",
                      *         "api_version": "v1",
-                     *         "request_id": "f6a7b8c9d0e1"
+                     *         "request_id": "f6a7b8c9d0e1f6a7b8c9d0e1",
+                     *         "datetime": {
+                     *           "timezone": "UTC",
+                     *           "format": "ISO 8601"
+                     *         }
                      *       }
                      *     }
                      */
@@ -11393,13 +11531,14 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             429: components["responses"]["RateLimited"];
+            503: components["responses"]["Maintenance"];
         };
     };
     lookupBeneficiaryAccount: {
         parameters: {
             query: {
                 /**
-                 * @description Full account number: 10 digits (phone), 16 (card) or 18 (CLABE). Separators are stripped before lookup.
+                 * @description Full account number: 10 digits (phone), 16 (card) or 18 (CLABE). Non-digit characters are stripped before the lookup. Sent as a list (`account[]=...`), it counts as missing: `400` (`query_param_account_required`).
                  * @example 012180004412345678
                  */
                 account: string;
@@ -11457,7 +11596,11 @@ export interface operations {
                      *       "meta": {
                      *         "version": "1.47.0",
                      *         "api_version": "v1",
-                     *         "request_id": "b2c3d4e5f6a77a6f5e4d3c2b"
+                     *         "request_id": "b2c3d4e5f6a77a6f5e4d3c2b",
+                     *         "datetime": {
+                     *           "timezone": "UTC",
+                     *           "format": "ISO 8601"
+                     *         }
                      *       }
                      *     }
                      */
@@ -11465,16 +11608,17 @@ export interface operations {
                 };
             };
             429: components["responses"]["RateLimited"];
+            503: components["responses"]["Maintenance"];
         };
     };
     downloadBeneficiaryImportTemplate: {
         parameters: {
-            query: {
+            query?: {
                 /**
-                 * @description Format of the downloaded template. `csv`, `xls`, `xlsx`, and `txt` carry the expected columns ready to fill in; `json` carries the same shape for generating the file from a program.
+                 * @description Filter — Template format: `csv` by default. `csv`, `xls`, `xlsx` and `txt` carry the columns ready to fill in; `json` carries the same shape as objects. Case-sensitive.
                  * @example csv
                  */
-                format: "csv" | "xlsx" | "xls" | "txt" | "json";
+                format?: "csv" | "xlsx" | "xls" | "txt" | "json";
             };
             header?: never;
             path?: never;
@@ -11482,7 +11626,12 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Generated template file. `Content-Type` varies by format (`text/csv`, `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`, `application/vnd.ms-excel`, `text/plain`, `application/json`). */
+            /**
+             * @description Generated template file. `Content-Type` varies by format:
+             *
+             *     `text/csv; charset=utf-8`, `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`,
+             *     `application/vnd.ms-excel`, `text/plain; charset=utf-8` or `application/json; charset=utf-8`.
+             */
             200: {
                 headers: {
                     /** @description Suggested download filename. */
@@ -11492,13 +11641,16 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/octet-stream": string;
+                    "text/csv": string;
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": string;
+                    "application/vnd.ms-excel": string;
+                    "text/plain": string;
                 };
             };
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             /**
-             * @description `invalid_format`: The requested format is not supported.
+             * @description `invalid_format`: the requested format is not supported; `format` in list form (`format[]`) also responds `422` with `invalid_format`.
              * @example {
              *       "errors": [
              *         {
@@ -11524,7 +11676,11 @@ export interface operations {
                      *       "meta": {
                      *         "version": "1.47.0",
                      *         "api_version": "v1",
-                     *         "request_id": "c5d6e7f8a9b00b9a8f7e6d5c"
+                     *         "request_id": "c5d6e7f8a9b00b9a8f7e6d5c",
+                     *         "datetime": {
+                     *           "timezone": "UTC",
+                     *           "format": "ISO 8601"
+                     *         }
                      *       }
                      *     }
                      */
@@ -11532,6 +11688,7 @@ export interface operations {
                 };
             };
             429: components["responses"]["RateLimited"];
+            503: components["responses"]["Maintenance"];
         };
     };
     createBeneficiaryImport: {
@@ -11565,7 +11722,11 @@ export interface operations {
                      *       "meta": {
                      *         "version": "1.47.0",
                      *         "api_version": "v1",
-                     *         "request_id": "e1f2a3b4c5d66d5c4b3a2f1e"
+                     *         "request_id": "e1f2a3b4c5d66d5c4b3a2f1e",
+                     *         "datetime": {
+                     *           "timezone": "UTC",
+                     *           "format": "ISO 8601"
+                     *         }
                      *       }
                      *     }
                      */
@@ -11574,41 +11735,23 @@ export interface operations {
             };
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
+            415: components["responses"]["UnsupportedMediaType"];
             /**
-             * @description Validation or pre-condition failed. Possible codes: `file_required`, `upload_error`, `file_too_large`, `invalid_parse_mode`, `unsupported_format`, `import_already_in_flight`, and `persist_failed`.
-             * @example {
-             *       "errors": [
-             *         {
-             *           "detail": "The import file is missing."
-             *         }
-             *       ]
-             *     }
+             * @description Validation or pre-condition failed. Possible codes: `file_required`, `upload_error`, `file_too_large`,
+             *     `invalid_parse_mode`, `unsupported_format`, `import_already_in_flight`, `persist_failed`.
+             *
+             *     `parse_mode` in list form responds `invalid_parse_mode`.
              */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    /**
-                     * @example {
-                     *       "errors": [
-                     *         {
-                     *           "status": "422",
-                     *           "code": "file_required",
-                     *           "detail": "Falta el archivo de la importación."
-                     *         }
-                     *       ],
-                     *       "meta": {
-                     *         "version": "1.47.0",
-                     *         "api_version": "v1",
-                     *         "request_id": "f2a3b4c5d6e77e6d5c4b3a2f"
-                     *       }
-                     *     }
-                     */
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
             429: components["responses"]["RateLimited"];
+            503: components["responses"]["Maintenance"];
         };
     };
     getBeneficiaryImport: {
@@ -11638,7 +11781,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             /**
-             * @description The resource does not exist or is not visible to the client
+             * @description The resource does not exist or is not visible to the client. An `id` that is not digits only responds `404` with `not_found`.
              * @example {
              *       "errors": [
              *         {
@@ -11664,7 +11807,11 @@ export interface operations {
                      *       "meta": {
                      *         "version": "1.193.0",
                      *         "api_version": "v1",
-                     *         "request_id": "b75d8a89e917"
+                     *         "request_id": "b75d8a89e917b75d8a89e917",
+                     *         "datetime": {
+                     *           "timezone": "UTC",
+                     *           "format": "ISO 8601"
+                     *         }
                      *       }
                      *     }
                      */
@@ -11672,6 +11819,7 @@ export interface operations {
                 };
             };
             429: components["responses"]["RateLimited"];
+            503: components["responses"]["Maintenance"];
         };
     };
     cancelBeneficiaryImport: {
@@ -11699,7 +11847,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             /**
-             * @description Job does not exist or is in a terminal state.
+             * @description Job does not exist or is in a terminal state. An `id` that is not digits only responds `404` with `not_found`.
              * @example {
              *       "errors": [
              *         {
@@ -11725,7 +11873,11 @@ export interface operations {
                      *       "meta": {
                      *         "version": "1.47.0",
                      *         "api_version": "v1",
-                     *         "request_id": "f8a9b0c1d2e33e2d1c0b9a8f"
+                     *         "request_id": "f8a9b0c1d2e33e2d1c0b9a8f",
+                     *         "datetime": {
+                     *           "timezone": "UTC",
+                     *           "format": "ISO 8601"
+                     *         }
                      *       }
                      *     }
                      */
@@ -11733,15 +11885,21 @@ export interface operations {
                 };
             };
             429: components["responses"]["RateLimited"];
+            503: components["responses"]["Maintenance"];
         };
     };
     getBeneficiaryImportPreview: {
         parameters: {
             query?: {
                 /**
-                 * @description Which rows to include, based on how they came out of the file.
-                 *     `valid` goes in as-is. `correctable` has a problem the platform can fix on its own — a bank inferred from the account number, say — and goes in too. `fatal` cannot be used and is dropped. `duplicate_account` and `duplicate_alias` clash with an existing beneficiary, by number or by name; the first is dropped and the second is kept anyway. The server reads the parameter as an array: the working form is the repeated `buckets[]=x` (e.g. `?buckets[]=valid&buckets[]=fatal`); a comma-separated list (`buckets=a,b`) is ignored and returns all rows.
-                 *     Without this filter every row comes back.
+                 * @description Filter — Row groups to include — `valid`: Saved as-is;
+                 *     `correctable`: Saved except a phone without a bank; `fatal`:
+                 *     Skipped; `duplicate_account`: Skipped or reactivated;
+                 *     `duplicate_alias`: Accepted and returns empty.
+                 *
+                 *     A repeated alias stays `correctable`, with `alias_duplicate` and a
+                 *     suffix. Repeated form `buckets[]=x`; without a valid filter, all
+                 *     rows.
                  * @example [
                  *       "valid",
                  *       "correctable"
@@ -11749,12 +11907,12 @@ export interface operations {
                  */
                 buckets?: ("valid" | "correctable" | "fatal" | "duplicate_account" | "duplicate_alias")[];
                 /**
-                 * @description Page number (1-based).
+                 * @description Filter — Page requested, starting at 1. Clamped to 1–100000.
                  * @example 1
                  */
                 page?: number;
                 /**
-                 * @description Rows per page (1–100).
+                 * @description Filter — Rows per page. A value outside 1–100 is clamped to that range.
                  * @example 25
                  */
                 per_page?: number;
@@ -11783,7 +11941,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             /**
-             * @description The resource does not exist or is not visible to the client
+             * @description The resource does not exist or is not visible to the client. An `id` that is not digits only responds `404` with `not_found`.
              * @example {
              *       "errors": [
              *         {
@@ -11809,7 +11967,11 @@ export interface operations {
                      *       "meta": {
                      *         "version": "1.193.0",
                      *         "api_version": "v1",
-                     *         "request_id": "aa237fc56c50"
+                     *         "request_id": "aa237fc56c50aa237fc56c50",
+                     *         "datetime": {
+                     *           "timezone": "UTC",
+                     *           "format": "ISO 8601"
+                     *         }
                      *       }
                      *     }
                      */
@@ -11817,6 +11979,7 @@ export interface operations {
                 };
             };
             429: components["responses"]["RateLimited"];
+            503: components["responses"]["Maintenance"];
         };
     };
     deleteBeneficiaryImportRow: {
@@ -11859,6 +12022,7 @@ export interface operations {
                 };
             };
             429: components["responses"]["RateLimited"];
+            503: components["responses"]["Maintenance"];
         };
     };
     patchBeneficiaryImportRow: {
@@ -11905,17 +12069,18 @@ export interface operations {
                      *           "parsed_bank_name": "BBVA MEXICO",
                      *           "parsed_label": "Cuenta",
                      *           "error_codes": [],
-                     *           "corrections_applied": {
-                     *             "alias_auto_assigned": "Cuenta"
-                     *           },
+                     *           "corrections_applied": {},
                      *           "user_overrides": {
                      *             "parsed_account_type": "phone",
                      *             "parsed_bank_code": "40012",
                      *             "parsed_bank_name": "BBVA MEXICO"
                      *           },
                      *           "raw_preview": {
-                     *             "Alias": "",
-                     *             "Cuenta": "5512345678"
+                     *             "cells": [
+                     *               "",
+                     *               "5512345678",
+                     *               ""
+                     *             ]
                      *           },
                      *           "created_beneficiary_id": null
                      *         }
@@ -11923,7 +12088,11 @@ export interface operations {
                      *       "meta": {
                      *         "version": "1.47.0",
                      *         "api_version": "v1",
-                     *         "request_id": "c1d2e3f4a5b66b5a4f3e2d1c"
+                     *         "request_id": "c1d2e3f4a5b66b5a4f3e2d1c",
+                     *         "datetime": {
+                     *           "timezone": "UTC",
+                     *           "format": "ISO 8601"
+                     *         }
                      *       }
                      *     }
                      */
@@ -11942,7 +12111,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             /**
-             * @description The resource does not exist or is not visible to the client
+             * @description The resource does not exist or is not visible to the client. An `id` or `row_id` that is not digits only responds `404` with `not_found`.
              * @example {
              *       "errors": [
              *         {
@@ -11968,7 +12137,11 @@ export interface operations {
                      *       "meta": {
                      *         "version": "1.193.0",
                      *         "api_version": "v1",
-                     *         "request_id": "f0b5d0138934"
+                     *         "request_id": "f0b5d0138934f0b5d0138934",
+                     *         "datetime": {
+                     *           "timezone": "UTC",
+                     *           "format": "ISO 8601"
+                     *         }
                      *       }
                      *     }
                      */
@@ -11976,7 +12149,10 @@ export interface operations {
                 };
             };
             413: components["responses"]["PayloadTooLarge"];
-            /** @description Validation failed or job is not editable. Codes: `invalid_account` (the number does not match the expected format), `invalid_account_type`, `invalid_bank_code`, `no_valid_fields`, `job_not_editable`. */
+            /**
+             * @description Validation failed or the job is not editable. Codes: `validation_error`, `invalid_account`,
+             *     `invalid_account_type`, `invalid_bank_code`, `invalid_field_type`, `no_valid_fields`, `job_not_editable`.
+             */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -11986,6 +12162,7 @@ export interface operations {
                 };
             };
             429: components["responses"]["RateLimited"];
+            503: components["responses"]["Maintenance"];
         };
     };
     commitBeneficiaryImport: {
@@ -12021,7 +12198,11 @@ export interface operations {
                      *       "meta": {
                      *         "version": "1.47.0",
                      *         "api_version": "v1",
-                     *         "request_id": "f4a5b6c7d8e99e8d7c6b5a4f"
+                     *         "request_id": "f4a5b6c7d8e99e8d7c6b5a4f",
+                     *         "datetime": {
+                     *           "timezone": "UTC",
+                     *           "format": "ISO 8601"
+                     *         }
                      *       }
                      *     }
                      */
@@ -12031,12 +12212,13 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
+            415: components["responses"]["UnsupportedMediaType"];
             /**
-             * @description Commit pre-condition failed. The possible codes are `job_not_committable` (when the state is not `preview_ready`), `plan_cap_exceeded` (when the cap is active) and the generic `commit_failed`.
+             * @description Commit pre-condition failed: `job_not_committable` when the state is not `preview_ready`, or `plan_cap_exceeded` when the rows that would be saved exceed the plan allowance.
              * @example {
              *       "errors": [
              *         {
-             *           "detail": "Commit not allowed."
+             *           "detail": "This import cannot be confirmed."
              *         }
              *       ]
              *     }
@@ -12052,13 +12234,17 @@ export interface operations {
                      *         {
                      *           "status": "422",
                      *           "code": "job_not_committable",
-                     *           "detail": "La confirmación no está permitida en este estado."
+                     *           "detail": "No se puede confirmar esta importación."
                      *         }
                      *       ],
                      *       "meta": {
                      *         "version": "1.47.0",
                      *         "api_version": "v1",
-                     *         "request_id": "a5b6c7d8e9f00f9e8d7c6b5a"
+                     *         "request_id": "a5b6c7d8e9f00f9e8d7c6b5a",
+                     *         "datetime": {
+                     *           "timezone": "UTC",
+                     *           "format": "ISO 8601"
+                     *         }
                      *       }
                      *     }
                      */
@@ -12066,6 +12252,7 @@ export interface operations {
                 };
             };
             429: components["responses"]["RateLimited"];
+            503: components["responses"]["Maintenance"];
         };
     };
     exportApiUsage: {
@@ -12110,6 +12297,40 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
+            /**
+             * @description `validation_error`: `format` arrived as an array instead of a string.
+             * @example {
+             *       "errors": [
+             *         {
+             *           "detail": "Some data needs fixing."
+             *         }
+             *       ]
+             *     }
+             */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "errors": [
+                     *         {
+                     *           "status": "422",
+                     *           "code": "validation_error",
+                     *           "detail": "Hay datos por corregir."
+                     *         }
+                     *       ],
+                     *       "meta": {
+                     *         "version": "1.422.3",
+                     *         "api_version": "v1",
+                     *         "request_id": "4b7d20c1e9a6"
+                     *       }
+                     *     }
+                     */
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             429: components["responses"]["RateLimited"];
         };
     };
@@ -12257,19 +12478,25 @@ export interface operations {
                  *     guarantees the request is processed **exactly once** within a 24-hour
                  *     TTL, scoped to the active organization, the endpoint and the key.
                  *
-                 *     A retry with the same key and the same body returns the stored
+                 *     A retry with the same key, body and query string returns the stored
                  *     response with `Idempotent-Replayed: true`, without running the
                  *     operation again or re-firing webhooks.
                  *
-                 *     The same key with a different body responds `422`
+                 *     The same key with a different body or query string responds `422`
                  *     `idempotency_key_reused`; with a request in flight, `409`
                  *     `idempotency_key_in_progress`; with an invalid format, `400`
                  *     `invalid_idempotency_key`.
                  *
-                 *     `5xx`, `429`, `408`, `401` and `403` responses are not stored: the
-                 *     retry is processed for real. The other `4xx` responses from the
-                 *     operation (`400`, `404`, `409`, `422`, among others) are stored and
-                 *     replayed.
+                 *     Before answering with the stored response, the operation's access method
+                 *     and permission are checked again: if they no longer hold, the answer is
+                 *     `401` or `403`. A key created by another person in the organization
+                 *     responds `422` `idempotency_key_reused`.
+                 *
+                 *     `5xx`, `429`, `428`, `412`, `408`, `401` and `403` responses are not
+                 *     stored: the retry is processed for real, so after a `412` or a `428` you
+                 *     can fix `If-Match` and retry with the same key. The other `4xx` responses
+                 *     from the operation (`400`, `404`, `409`, `422`, among others) are stored
+                 *     and replayed.
                  */
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKeyHeader"];
             };
@@ -12390,17 +12617,17 @@ export interface operations {
         parameters: {
             query?: {
                 /**
-                 * @description Page requested, starting at 1.
+                 * @description Filter — Page requested, from `1`. A lower value is adjusted to `1`.
                  * @example 1
                  */
                 page?: number;
                 /**
-                 * @description How many endpoints each page carries.
+                 * @description Filter — How many endpoints each page carries, from 1 to 100. A value outside that range is adjusted to the nearest end.
                  * @example 50
                  */
                 per_page?: number;
                 /**
-                 * @description Searches the endpoint's URL and description. Case-insensitive; `%` and `_` are matched literally. Anything past 100 characters is cut.
+                 * @description Filter — Searches the endpoint's URL and description. Case-insensitive; `%` and `_` are matched literally. Anything past 100 characters is cut. Sent as a list (`q[]=...`), it answers `422` (`invalid_filter`).
                  * @example webhook.example.com
                  */
                 q?: string;
@@ -12411,7 +12638,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description List of the user's webhook endpoints with their status and subscribed events. */
+            /** @description List of the active organization's webhook endpoints, with their status and subscribed events. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -12420,23 +12647,24 @@ export interface operations {
                     "application/json": components["schemas"]["SuccessEnvelope"] & {
                         data?: components["schemas"]["WebhookEndpoint"][];
                         meta?: {
-                            pagination?: {
-                                /** @example 1 */
-                                page?: number;
-                                /** @example 50 */
-                                per_page?: number;
-                                /** @example 3 */
-                                total?: number;
-                                /** @example 1 */
-                                total_pages?: number;
-                            };
+                            pagination?: components["schemas"]["PagePagination"];
                         };
                     };
                 };
             };
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
+            /** @description `q` did not arrive as text (`invalid_filter`). */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             429: components["responses"]["RateLimited"];
+            503: components["responses"]["Maintenance"];
         };
     };
     createWebhook: {
@@ -12452,7 +12680,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Endpoint created. The `secret` field appears **in this response only** and cannot be read again: it is what verifies the `X-Webhook-Signature: sha256=<hex>` signature carried by every delivery. */
+            /** @description Webhook endpoint created. The `secret` is in this response and only appears again when regenerated; it signs `X-Webhook-Signature: sha256=<hex>` on every delivery. */
             201: {
                 headers: {
                     [name: string]: unknown;
@@ -12476,7 +12704,7 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             413: components["responses"]["PayloadTooLarge"];
             415: components["responses"]["UnsupportedMediaType"];
-            /** @description The URL, the event list, or `description` failed validation, or the account has reached its endpoint cap. It responds with an HTTP status `422` (with `code` in the body); the code inventory is in {% concept slug="errors-taxonomy" %}the error taxonomy{% /concept %}. Every field-level error carries `source.pointer`. */
+            /** @description The URL, events, or `description` failed validation, or the active organization reached its cap. With `url` missing: `validation_error`, with `required` in `errors[1]`; the `source.pointer` sits on field entries, from `errors[1]` onward. */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -12486,7 +12714,7 @@ export interface operations {
                 };
             };
             429: components["responses"]["RateLimited"];
-            /** @description `internal_error`: Something went wrong on our side. `processing_failed`: Internal error creating the endpoint. */
+            /** @description `internal_error`: Something went wrong on our side while creating the endpoint. */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -12495,6 +12723,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
+            503: components["responses"]["Maintenance"];
         };
     };
     updateWebhook: {
@@ -12548,7 +12777,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             /**
-             * @description `not_found`: Endpoint does not exist or does not belong to the user.
+             * @description `not_found`: The endpoint does not exist or is not in the active organization.
              * @example {
              *       "errors": [
              *         {
@@ -12574,7 +12803,11 @@ export interface operations {
                      *       "meta": {
                      *         "version": "1.193.0",
                      *         "api_version": "v1",
-                     *         "request_id": "a7b12ee42152"
+                     *         "request_id": "a7b12ee42152a7b12ee42152",
+                     *         "datetime": {
+                     *           "timezone": "UTC",
+                     *           "format": "ISO 8601"
+                     *         }
                      *       }
                      *     }
                      */
@@ -12582,44 +12815,18 @@ export interface operations {
                 };
             };
             413: components["responses"]["PayloadTooLarge"];
-            /**
-             * @description Invalid data. Possible codes: `webhook_url_invalid_type`, `webhook_url_empty`, `webhook_url_too_long`, `webhook_url_invalid_format`, `webhook_url_not_https`, `webhook_events_required`, `webhook_events_too_many`, `webhook_event_invalid`, `webhook_description_invalid_type`, `webhook_description_too_long`, `webhook_status_invalid`, `no_valid_fields`. A `description` longer than 255 characters responds `webhook_description_too_long`. Every field-level error carries `source.pointer`.
-             * @example {
-             *       "errors": [
-             *         {
-             *           "detail": "The event validation.created does not exist."
-             *         }
-             *       ]
-             *     }
-             */
+            415: components["responses"]["UnsupportedMediaType"];
+            /** @description A body field failed validation, or the body carries no editable field (`no_valid_fields`). The `code` names the cause; the `source.pointer` sits on the field entries, from `errors[1]` onward. More than 10 distinct events is `webhook_events_too_many`. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    /**
-                     * @example {
-                     *       "errors": [
-                     *         {
-                     *           "status": "422",
-                     *           "code": "webhook_event_invalid",
-                     *           "detail": "El evento validation.created no existe.",
-                     *           "source": {
-                     *             "pointer": "/data/attributes/events"
-                     *           }
-                     *         }
-                     *       ],
-                     *       "meta": {
-                     *         "version": "1.193.0",
-                     *         "api_version": "v1",
-                     *         "request_id": "ae4e5b92665a"
-                     *       }
-                     *     }
-                     */
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
             429: components["responses"]["RateLimited"];
+            503: components["responses"]["Maintenance"];
         };
     };
     deleteWebhook: {
@@ -12647,7 +12854,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             /**
-             * @description `not_found`: Endpoint does not exist or does not belong to the user.
+             * @description `not_found`: The endpoint does not exist or is not in the active organization.
              * @example {
              *       "errors": [
              *         {
@@ -12673,7 +12880,11 @@ export interface operations {
                      *       "meta": {
                      *         "version": "1.193.0",
                      *         "api_version": "v1",
-                     *         "request_id": "c0f5b09e75ad"
+                     *         "request_id": "c0f5b09e75adc0f5b09e75ad",
+                     *         "datetime": {
+                     *           "timezone": "UTC",
+                     *           "format": "ISO 8601"
+                     *         }
                      *       }
                      *     }
                      */
@@ -12681,6 +12892,7 @@ export interface operations {
                 };
             };
             429: components["responses"]["RateLimited"];
+            503: components["responses"]["Maintenance"];
         };
     };
     sendWebhookTest: {
@@ -12698,7 +12910,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Result of the test delivery attempt. `delivered=false` when the URL fails re-validation (the host does not resolve or points to a non-public network) or when the receiver responded with a non-`2xx` code; `error` carries the detail. */
+            /** @description Result of the test attempt. An HTTP status `200` does not mean delivery: `delivered` says whether the receiver answered `2xx`. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -12706,7 +12918,10 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["SuccessEnvelope"] & {
                         data?: {
-                            /** @enum {string} */
+                            /**
+                             * @description JSON:API resource type. Always `webhook_test_result`. No identifier: it is not a record.
+                             * @enum {string}
+                             */
                             type?: "webhook_test_result";
                             attributes?: components["schemas"]["SendWebhookTestAttributes"];
                         };
@@ -12716,7 +12931,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             /**
-             * @description `not_found`: Endpoint does not exist or does not belong to the user.
+             * @description `not_found`: The endpoint does not exist or is not in the active organization.
              * @example {
              *       "errors": [
              *         {
@@ -12742,26 +12957,32 @@ export interface operations {
                      *       "meta": {
                      *         "version": "1.193.0",
                      *         "api_version": "v1",
-                     *         "request_id": "a122a8241099"
+                     *         "request_id": "a122a8241099a122a8241099",
+                     *         "datetime": {
+                     *           "timezone": "UTC",
+                     *           "format": "ISO 8601"
+                     *         }
                      *       }
                      *     }
                      */
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
+            415: components["responses"]["UnsupportedMediaType"];
             429: components["responses"]["RateLimited"];
+            503: components["responses"]["Maintenance"];
         };
     };
     listWebhookDeliveries: {
         parameters: {
             query?: {
                 /**
-                 * @description Page requested, starting at 1.
+                 * @description Filter — Page requested, from `1`. A lower value is adjusted to `1`.
                  * @example 1
                  */
                 page?: number;
                 /**
-                 * @description How many deliveries each page carries.
+                 * @description Filter — How many deliveries each page carries, from 1 to 100. A value outside that range is adjusted to the nearest end.
                  * @example 50
                  */
                 per_page?: number;
@@ -12778,7 +12999,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Paginated delivery attempts for this endpoint, with the HTTP status code, response time, and truncated body. */
+            /** @description Paginated deliveries for this endpoint, with the HTTP code, response time, and cut body. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -12787,16 +13008,7 @@ export interface operations {
                     "application/json": components["schemas"]["SuccessEnvelope"] & {
                         data?: components["schemas"]["WebhookDelivery"][];
                         meta?: {
-                            pagination?: {
-                                /** @example 1 */
-                                page?: number;
-                                /** @example 50 */
-                                per_page?: number;
-                                /** @example 137 */
-                                total?: number;
-                                /** @example 3 */
-                                total_pages?: number;
-                            };
+                            pagination?: components["schemas"]["PagePagination"];
                         };
                     };
                 };
@@ -12804,7 +13016,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             /**
-             * @description `not_found`: Endpoint does not exist or does not belong to the user.
+             * @description `not_found`: The endpoint does not exist or is not in the active organization.
              * @example {
              *       "errors": [
              *         {
@@ -12830,7 +13042,11 @@ export interface operations {
                      *       "meta": {
                      *         "version": "1.193.0",
                      *         "api_version": "v1",
-                     *         "request_id": "a12c33f3c77d"
+                     *         "request_id": "a12c33f3c77da12c33f3c77d",
+                     *         "datetime": {
+                     *           "timezone": "UTC",
+                     *           "format": "ISO 8601"
+                     *         }
                      *       }
                      *     }
                      */
@@ -12838,18 +13054,19 @@ export interface operations {
                 };
             };
             429: components["responses"]["RateLimited"];
+            503: components["responses"]["Maintenance"];
         };
     };
     exportWebhookDeliveries: {
         parameters: {
             query?: {
                 /**
-                 * @description Output format. `csv` by default; `xlsx` produces a spreadsheet. Any other value is served as `csv`.
+                 * @description Filter — File format: `csv` by default or `xlsx`. Any other value, or sent as a list (`format[]=xlsx`), is served as `csv`.
                  * @example csv
                  */
                 format?: "csv" | "xlsx";
                 /**
-                 * @description Trims the number of rows in the file. It only lowers the cap: a value above 100,000, or below 1, leaves the default cap in place.
+                 * @description Filter — Trims the number of rows in the file. It only lowers the cap: a value above 100,000, or below 1, leaves the default cap.
                  * @example 500
                  */
                 limit?: number;
@@ -12869,6 +13086,8 @@ export interface operations {
             /** @description CSV or XLSX file with the delivery history for this endpoint (up to 100,000 rows). */
             200: {
                 headers: {
+                    /** @description Download filename, with the format's extension. */
+                    "Content-Disposition"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -12879,7 +13098,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             /**
-             * @description The resource does not exist or is not visible to the client
+             * @description `not_found`: The endpoint does not exist or is not in the active organization.
              * @example {
              *       "errors": [
              *         {
@@ -12905,14 +13124,19 @@ export interface operations {
                      *       "meta": {
                      *         "version": "1.193.0",
                      *         "api_version": "v1",
-                     *         "request_id": "a59e4ceb2c57"
+                     *         "request_id": "a59e4ceb2c57a59e4ceb2c57",
+                     *         "datetime": {
+                     *           "timezone": "UTC",
+                     *           "format": "ISO 8601"
+                     *         }
                      *       }
                      *     }
                      */
-                    "application/json": components["schemas"]["Error"];
+                    "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
             429: components["responses"]["RateLimited"];
+            503: components["responses"]["Maintenance"];
         };
     };
     regenerateWebhookSecret: {
@@ -12928,7 +13152,11 @@ export interface operations {
             };
             cookie?: never;
         };
-        /** @description Optional. Without a body, the regeneration leaves the previous secret a 24-hour grace period. */
+        /**
+         * @description Optional. Without a body, or with `immediate=false`, the previous
+         *     secret keeps a 24-hour grace period. The request declares
+         *     `Content-Type: application/json` even with no body.
+         */
         requestBody?: {
             content: {
                 /**
@@ -12940,7 +13168,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description New signing secret generated. Returned only in this response. */
+            /** @description Endpoint with the new secret, which is only returned in this response. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -12951,7 +13179,7 @@ export interface operations {
                     };
                 };
             };
-            /** @description `invalid_json`: a body was sent that is not valid JSON. The body is optional; if `immediate` is not needed, omit it. */
+            /** @description `invalid_json`: a body was sent that is not valid JSON or is not an object. The body is optional; an empty one counts as absent. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -12963,7 +13191,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             /**
-             * @description `not_found`: Endpoint does not exist or does not belong to the user.
+             * @description `not_found`: The endpoint does not exist or is not in the active organization.
              * @example {
              *       "errors": [
              *         {
@@ -12989,7 +13217,11 @@ export interface operations {
                      *       "meta": {
                      *         "version": "1.193.0",
                      *         "api_version": "v1",
-                     *         "request_id": "afe161c75c40"
+                     *         "request_id": "afe161c75c40afe161c75c40",
+                     *         "datetime": {
+                     *           "timezone": "UTC",
+                     *           "format": "ISO 8601"
+                     *         }
                      *       }
                      *     }
                      */
@@ -12997,67 +13229,106 @@ export interface operations {
                 };
             };
             413: components["responses"]["PayloadTooLarge"];
-            /** @description `webhook_immediate_invalid_type`: `immediate` is not a boolean. */
+            415: components["responses"]["UnsupportedMediaType"];
+            /**
+             * @description `webhook_immediate_invalid_type`: `immediate` is not a boolean. The `source.pointer` sits on the field entry, from `errors[1]` onward.
+             * @example {
+             *       "errors": [
+             *         {
+             *           "detail": "The immediate field must be a boolean: true or false."
+             *         },
+             *         {
+             *           "detail": "The immediate field must be a boolean: true or false."
+             *         }
+             *       ]
+             *     }
+             */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
+                    /**
+                     * @example {
+                     *       "errors": [
+                     *         {
+                     *           "status": "422",
+                     *           "code": "webhook_immediate_invalid_type",
+                     *           "detail": "El campo immediate debe ser un booleano: true o false."
+                     *         },
+                     *         {
+                     *           "status": "422",
+                     *           "code": "webhook_immediate_invalid_type",
+                     *           "detail": "El campo immediate debe ser un booleano: true o false.",
+                     *           "source": {
+                     *             "pointer": "/data/attributes/immediate"
+                     *           }
+                     *         }
+                     *       ],
+                     *       "meta": {
+                     *         "version": "1.193.0",
+                     *         "api_version": "v1",
+                     *         "request_id": "d3e4f5a6b7c88c7d6e5f4a3b",
+                     *         "datetime": {
+                     *           "timezone": "UTC",
+                     *           "format": "ISO 8601"
+                     *         }
+                     *       }
+                     *     }
+                     */
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
             429: components["responses"]["RateLimited"];
+            503: components["responses"]["Maintenance"];
         };
     };
     listAllDeliveries: {
         parameters: {
             query?: {
                 /**
-                 * @description Page requested, starting at 1.
+                 * @description Filter — Page requested, from `1`. A lower value is adjusted to `1`.
                  * @example 1
                  */
                 page?: number;
                 /**
-                 * @description How many deliveries each page carries.
+                 * @description Filter — How many deliveries each page carries, from 1 to 100. A value outside that range is adjusted to the nearest end.
                  * @example 50
                  */
                 per_page?: number;
                 /**
-                 * @description Filter — unique identifier of the webhook endpoint (UUID v4). Up to 20, comma-separated.
+                 * @description Filter — Unique identifier of the webhook endpoint (UUID). Up to 20, comma-separated; an invalid value is ignored.
                  * @example [
                  *       "7c9e6679-7425-40de-944b-e07fc1f90ae7"
                  *     ]
                  */
                 endpoint_id?: string[];
                 /**
-                 * @description Delivery state. `success` arrived. `failed` is the latest attempt's outcome; Messenger can schedule another one for a recoverable failure. `retrying` was deferred by the outbound limit and Messenger will retry it. `pending` has not been attempted yet. Several states, comma-separated.
+                 * @description Filter — Delivery status, several comma-separated — `pending`: No outcome yet; `retrying`: Waiting for another attempt; `success`: `2xx` response; `failed`: The latest attempt failed. An invalid value is ignored.
                  * @example [
                  *       "failed"
                  *     ]
                  */
                 status?: ("success" | "failed" | "retrying" | "pending")[];
                 /**
-                 * @description Type of event that produced the delivery.
-                 *     From a validation's lifecycle: `validation.completed` when Banxico returns a verdict, whatever it is (also invalid or not found, and even if retries open), `validation.failed` when the input is rejected, and `validation.error` on any other failure. From its automatic retries: `validation.retry.scheduled` when one is scheduled, `validation.retry.resolved` when a retry ends up finding the receipt, and `validation.retry.exhausted` when they run out without success. From the follow-up check of a `valid`: `validation.returned` when a validation that had come out `valid` moves to `returned` because Banxico reported the return.
-                 *     From the subscription: `billing.payment_succeeded` and `billing.payment_failed` for each charge, `billing.invoice_upcoming` before the next invoice, `billing.trial_will_end` before the trial runs out, and `billing.subscription_canceled` when it is cancelled.
-                 *     `test` marks the synthetic deliveries from the test send. Several types, comma-separated.
+                 * @description Filter — Event type, several comma-separated — `validation.completed`: Verdict; `validation.failed`: Input rejected; `validation.error`: Other failure; `validation.retry.scheduled`: Retry scheduled; `validation.retry.resolved`: Retry found the receipt; `validation.retry.exhausted`: Retries exhausted; `validation.returned`: Later return; `billing.payment_succeeded`: Charge succeeded; `billing.payment_failed`: Charge failed; `billing.trial_will_end`: Trial ending soon; `billing.subscription_canceled`: Subscription canceled; `billing.invoice_upcoming`: Invoice upcoming; `test`: Test send. An invalid value is ignored.
                  * @example [
                  *       "validation.completed"
                  *     ]
                  */
                 event_type?: ("validation.completed" | "validation.failed" | "validation.error" | "validation.retry.scheduled" | "validation.retry.resolved" | "validation.retry.exhausted" | "validation.returned" | "billing.payment_succeeded" | "billing.payment_failed" | "billing.trial_will_end" | "billing.subscription_canceled" | "billing.invoice_upcoming" | "test")[];
                 /**
-                 * @description Searches the delivery id, the endpoint's id, URL and description, the event type, the validation id and the response's HTTP code. Case-insensitive; `%` and `_` are matched literally. Anything past 100 characters is cut.
+                 * @description Filter — Searches the delivery id, the endpoint's id, URL and description, the event type, the validation id and the response's HTTP code. Case-insensitive; `%` and `_` are matched literally. Anything past 100 characters is cut. The value `0` also filters.
                  * @example webhook.example.com
                  */
                 q?: string;
                 /**
-                 * @description Only the deliveries of this validation (UUID v4).
+                 * @description Filter — Only the deliveries of this validation (UUID), including the summary `validation.error` delivery, which carries that `validation_id`. An invalid value is ignored.
                  * @example 3fa85f64-5717-4562-b3fc-2c963f66afa6
                  */
                 validation_id?: string;
                 /**
-                 * @description HTTP code the receiver answered with, comma-separated. An exact code (`404`), a family (`2xx`, `4xx`, `5xx`) or `none` for deliveries that got no response (timeout, refused connection or not attempted yet). Several values add up.
+                 * @description Filter — HTTP code the receiver answered with, up to 20 comma-separated values: an exact code (`404`), a family (`1xx` to `5xx`), or `none` with no response. Several values add up; an invalid one is ignored.
                  * @example [
                  *       "5xx",
                  *       "none"
@@ -13065,22 +13336,22 @@ export interface operations {
                  */
                 response_status?: string[];
                 /**
-                 * @description Deliveries created from this moment on, inclusive. Takes a date (`2026-10-01`, full day in the authenticated user's time zone) or an ISO 8601 date-time with its offset.
+                 * @description Filter — Deliveries created from this moment on, inclusive. Takes a bare date (full day in the profile time zone) or an ISO 8601 date-time with its offset. An invalid value is ignored.
                  * @example 2026-10-01T00:00:00Z
                  */
                 from?: string;
                 /**
-                 * @description Deliveries created up to this moment: a bare date is the full day in the authenticated user's time zone; an ISO 8601 instant with its offset is exclusive.
+                 * @description Filter — Deliveries created before this moment: a bare date covers its full day in the profile time zone; an ISO 8601 instant with its offset is exclusive. An invalid value is ignored.
                  * @example 2026-10-16T00:00:00Z
                  */
                 to?: string;
                 /**
-                 * @description Only deliveries whose attempt number is at least this. `2` leaves the ones that were retried.
+                 * @description Filter — Only deliveries whose `attempt` is at least this value, from 1 to 255. Outside that range it is ignored.
                  * @example 2
                  */
                 min_attempt?: number;
                 /**
-                 * @description Only deliveries whose receiver took at least this many milliseconds to answer.
+                 * @description Filter — Only deliveries whose latest attempt took at least this many milliseconds, from 0 to 600000. Outside that range it is ignored.
                  * @example 3000
                  */
                 min_response_time_ms?: number;
@@ -13091,7 +13362,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Consolidated list of deliveries across all the user's endpoints. */
+            /** @description List of deliveries across all the active organization's webhook endpoints. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -13100,16 +13371,7 @@ export interface operations {
                     "application/json": components["schemas"]["SuccessEnvelope"] & {
                         data?: components["schemas"]["WebhookDelivery"][];
                         meta?: {
-                            pagination?: {
-                                /** @example 1 */
-                                page?: number;
-                                /** @example 50 */
-                                per_page?: number;
-                                /** @example 137 */
-                                total?: number;
-                                /** @example 3 */
-                                total_pages?: number;
-                            };
+                            pagination?: components["schemas"]["PagePagination"];
                         };
                     };
                 };
@@ -13117,47 +13379,45 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             429: components["responses"]["RateLimited"];
+            503: components["responses"]["Maintenance"];
         };
     };
     exportAllDeliveries: {
         parameters: {
             query?: {
                 /**
-                 * @description Filter — unique identifier of the webhook endpoint (UUID v4). Up to 20, comma-separated.
+                 * @description Filter — Unique identifier of the webhook endpoint (UUID). Up to 20, comma-separated; an invalid value is ignored.
                  * @example [
                  *       "7c9e6679-7425-40de-944b-e07fc1f90ae7"
                  *     ]
                  */
                 endpoint_id?: string[];
                 /**
-                 * @description Delivery state. `success` arrived. `failed` is the latest attempt's outcome; Messenger can schedule another one for a recoverable failure. `retrying` was deferred by the outbound limit and Messenger will retry it. `pending` has not been attempted yet. Several states, comma-separated.
+                 * @description Filter — Delivery status, several comma-separated — `pending`: No outcome yet; `retrying`: Waiting for another attempt; `success`: `2xx` response; `failed`: The latest attempt failed. An invalid value is ignored.
                  * @example [
                  *       "failed"
                  *     ]
                  */
                 status?: ("success" | "failed" | "retrying" | "pending")[];
                 /**
-                 * @description Type of event that produced the delivery.
-                 *     From a validation's lifecycle: `validation.completed` when Banxico returns a verdict, whatever it is (also invalid or not found, and even if retries open), `validation.failed` when the input is rejected, and `validation.error` on any other failure. From its automatic retries: `validation.retry.scheduled` when one is scheduled, `validation.retry.resolved` when a retry ends up finding the receipt, and `validation.retry.exhausted` when they run out without success. From the follow-up check of a `valid`: `validation.returned` when a validation that had come out `valid` moves to `returned` because Banxico reported the return.
-                 *     From the subscription: `billing.payment_succeeded` and `billing.payment_failed` for each charge, `billing.invoice_upcoming` before the next invoice, `billing.trial_will_end` before the trial runs out, and `billing.subscription_canceled` when it is cancelled.
-                 *     `test` marks the synthetic deliveries from the test send. Several types, comma-separated.
+                 * @description Filter — Event type, several comma-separated — `validation.completed`: Verdict; `validation.failed`: Input rejected; `validation.error`: Other failure; `validation.retry.scheduled`: Retry scheduled; `validation.retry.resolved`: Retry found the receipt; `validation.retry.exhausted`: Retries exhausted; `validation.returned`: Later return; `billing.payment_succeeded`: Charge succeeded; `billing.payment_failed`: Charge failed; `billing.trial_will_end`: Trial ending soon; `billing.subscription_canceled`: Subscription canceled; `billing.invoice_upcoming`: Invoice upcoming; `test`: Test send. An invalid value is ignored.
                  * @example [
                  *       "validation.completed"
                  *     ]
                  */
                 event_type?: ("validation.completed" | "validation.failed" | "validation.error" | "validation.retry.scheduled" | "validation.retry.resolved" | "validation.retry.exhausted" | "validation.returned" | "billing.payment_succeeded" | "billing.payment_failed" | "billing.trial_will_end" | "billing.subscription_canceled" | "billing.invoice_upcoming" | "test")[];
                 /**
-                 * @description Searches the delivery id, the endpoint's id, URL and description, the event type, the validation id and the response's HTTP code. Case-insensitive; `%` and `_` are matched literally. Anything past 100 characters is cut.
+                 * @description Filter — Searches the delivery id, the endpoint's id, URL and description, the event type, the validation id and the response's HTTP code. Case-insensitive; `%` and `_` are matched literally. Anything past 100 characters is cut. The value `0` also filters.
                  * @example webhook.example.com
                  */
                 q?: string;
                 /**
-                 * @description Only the deliveries of this validation (UUID v4).
+                 * @description Filter — Only the deliveries of this validation (UUID), including the summary `validation.error` delivery, which carries that `validation_id`. An invalid value is ignored.
                  * @example 3fa85f64-5717-4562-b3fc-2c963f66afa6
                  */
                 validation_id?: string;
                 /**
-                 * @description HTTP code the receiver answered with, comma-separated. An exact code (`404`), a family (`2xx`, `4xx`, `5xx`) or `none` for deliveries that got no response (timeout, refused connection or not attempted yet). Several values add up.
+                 * @description Filter — HTTP code the receiver answered with, up to 20 comma-separated values: an exact code (`404`), a family (`1xx` to `5xx`), or `none` with no response. Several values add up; an invalid one is ignored.
                  * @example [
                  *       "5xx",
                  *       "none"
@@ -13165,32 +13425,32 @@ export interface operations {
                  */
                 response_status?: string[];
                 /**
-                 * @description Deliveries created from this moment on, inclusive. Takes a date (`2026-10-01`, full day in the authenticated user's time zone) or an ISO 8601 date-time with its offset.
+                 * @description Filter — Deliveries created from this moment on, inclusive. Takes a bare date (full day in the profile time zone) or an ISO 8601 date-time with its offset. An invalid value is ignored.
                  * @example 2026-10-01T00:00:00Z
                  */
                 from?: string;
                 /**
-                 * @description Deliveries created up to this moment: a bare date is the full day in the authenticated user's time zone; an ISO 8601 instant with its offset is exclusive.
+                 * @description Filter — Deliveries created before this moment: a bare date covers its full day in the profile time zone; an ISO 8601 instant with its offset is exclusive. An invalid value is ignored.
                  * @example 2026-10-16T00:00:00Z
                  */
                 to?: string;
                 /**
-                 * @description Only deliveries whose attempt number is at least this. `2` leaves the ones that were retried.
+                 * @description Filter — Only deliveries whose `attempt` is at least this value, from 1 to 255. Outside that range it is ignored.
                  * @example 2
                  */
                 min_attempt?: number;
                 /**
-                 * @description Only deliveries whose receiver took at least this many milliseconds to answer.
+                 * @description Filter — Only deliveries whose latest attempt took at least this many milliseconds, from 0 to 600000. Outside that range it is ignored.
                  * @example 3000
                  */
                 min_response_time_ms?: number;
                 /**
-                 * @description Output format. `csv` by default; `xlsx` produces a spreadsheet. Any other value is served as `csv`.
+                 * @description Filter — File format: `csv` by default or `xlsx`. Any other value, or sent as a list (`format[]=xlsx`), is served as `csv`.
                  * @example csv
                  */
                 format?: "csv" | "xlsx";
                 /**
-                 * @description Trims the number of rows in the file. It only lowers the cap: a value above 100,000, or below 1, leaves the default cap in place.
+                 * @description Filter — Trims the number of rows in the file. It only lowers the cap: a value above 100,000, or below 1, leaves the default cap.
                  * @example 500
                  */
                 limit?: number;
@@ -13204,6 +13464,8 @@ export interface operations {
             /** @description CSV or XLSX file with the consolidated delivery history across all endpoints (up to 100,000 rows). */
             200: {
                 headers: {
+                    /** @description Download filename, with the format's extension. */
+                    "Content-Disposition"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -13214,6 +13476,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             429: components["responses"]["RateLimited"];
+            503: components["responses"]["Maintenance"];
         };
     };
     listPublicPlans: {
@@ -13685,7 +13948,7 @@ export interface operations {
                     "text/html": string;
                 };
             };
-            /** @description Invalid or missing `month` parameter */
+            /** @description Invalid or missing `month` parameter, or a query parameter sent as an array (`invalid_month`, `invalid_user_id` or `invalid_param`) */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -13762,7 +14025,7 @@ export interface operations {
                     "application/json": components["schemas"]["FinancePreviewResponse"];
                 };
             };
-            /** @description Invalid or missing `month` parameter */
+            /** @description Invalid or missing `month` parameter, or a query parameter sent as an array (`invalid_month`, `invalid_user_id` or `invalid_param`) */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -13864,7 +14127,7 @@ export interface operations {
                     "application/json": components["schemas"]["FinancePreviewResponse"];
                 };
             };
-            /** @description Invalid or missing `month` parameter */
+            /** @description Invalid or missing `month` parameter, or a query parameter sent as an array (`invalid_month`, `invalid_user_id` or `invalid_param`) */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -13966,7 +14229,7 @@ export interface operations {
                     "application/json": components["schemas"]["FinancePreviewResponse"];
                 };
             };
-            /** @description Invalid or missing `month` parameter */
+            /** @description Invalid or missing `month` parameter, or a query parameter sent as an array (`invalid_month`, `invalid_user_id` or `invalid_param`) */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -14073,7 +14336,7 @@ export interface operations {
                     "application/json": components["schemas"]["FinancePreviewResponse"];
                 };
             };
-            /** @description Invalid or missing `month` parameter */
+            /** @description Invalid or missing `month` parameter, or a query parameter sent as an array (`invalid_month`, `invalid_user_id` or `invalid_param`) */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -14260,19 +14523,25 @@ export interface operations {
                  *     guarantees the request is processed **exactly once** within a 24-hour
                  *     TTL, scoped to the active organization, the endpoint and the key.
                  *
-                 *     A retry with the same key and the same body returns the stored
+                 *     A retry with the same key, body and query string returns the stored
                  *     response with `Idempotent-Replayed: true`, without running the
                  *     operation again or re-firing webhooks.
                  *
-                 *     The same key with a different body responds `422`
+                 *     The same key with a different body or query string responds `422`
                  *     `idempotency_key_reused`; with a request in flight, `409`
                  *     `idempotency_key_in_progress`; with an invalid format, `400`
                  *     `invalid_idempotency_key`.
                  *
-                 *     `5xx`, `429`, `408`, `401` and `403` responses are not stored: the
-                 *     retry is processed for real. The other `4xx` responses from the
-                 *     operation (`400`, `404`, `409`, `422`, among others) are stored and
-                 *     replayed.
+                 *     Before answering with the stored response, the operation's access method
+                 *     and permission are checked again: if they no longer hold, the answer is
+                 *     `401` or `403`. A key created by another person in the organization
+                 *     responds `422` `idempotency_key_reused`.
+                 *
+                 *     `5xx`, `429`, `428`, `412`, `408`, `401` and `403` responses are not
+                 *     stored: the retry is processed for real, so after a `412` or a `428` you
+                 *     can fix `If-Match` and retry with the same key. The other `4xx` responses
+                 *     from the operation (`400`, `404`, `409`, `422`, among others) are stored
+                 *     and replayed.
                  */
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKeyHeader"];
             };
@@ -14524,18 +14793,22 @@ export interface operations {
         parameters: {
             query?: never;
             header: {
-                /** @description Classic delivery signature: `sha256=` followed by the HMAC-SHA256, in hexadecimal, of the body exactly as received, computed with the endpoint secret. Compare it in constant time. */
+                /** @description Classic signature: `sha256=` plus the hexadecimal HMAC-SHA256 of the exact body, with the endpoint secret. It carries no timestamp; comparison must be constant-time. */
                 "X-Webhook-Signature": components["parameters"]["WebhookSignatureHeader"];
-                /** @description Delivery signature that includes the attempt time: `t=<Unix seconds>,v1=<hex>`, where `v1` is the HMAC-SHA256 of `<t>.<body>` with the endpoint secret. Each retry carries its own `t`; the recommended tolerance window is 5 minutes against `t`, not against the `timestamp` field of the body. */
+                /** @description Signature with the attempt time: `t=<unix_seconds>,v1=<hex>`, where `t` is the attempt time in Unix seconds and `v1` is the HMAC-SHA256 of `<t>.<body>` (the time, a dot and the body) with the endpoint secret. Each retry carries its own `t`; the recommended tolerance is 5 minutes against `t`. */
                 "X-Webhook-Signature-Timestamped": components["parameters"]["WebhookSignatureTimestampedHeader"];
-                /** @description Only during the 24 hours after the secret is regenerated: the same timestamped signature, with the same `t`, computed with the previous secret. It lets the receiver keep verifying deliveries while it adopts the new secret; outside that window it is not sent. */
+                /** @description Only during the grace period after the secret is regenerated, 24 hours by default: the same timestamped signature with the same `t`, computed with the previous secret. Outside the grace period it is not sent. */
                 "X-Webhook-Signature-Old"?: components["parameters"]["WebhookSignatureOldHeader"];
-                /** @description Event type that originated the delivery, for example `validation.completed`. It is the same value as the `event` field of the body. */
+                /** @description Event type of the delivery; it matches the `event` field of the body — `billing.invoice_upcoming`: Invoice upcoming; `billing.payment_failed`: Charge failed; `billing.payment_succeeded`: Charge succeeded; `billing.subscription_canceled`: Subscription canceled; `billing.trial_will_end`: Trial ending; `test`: Test send; `validation.completed`: Verdict; `validation.error`: Failure; `validation.failed`: Rejection; `validation.retry.exhausted`: Retries exhausted; `validation.retry.resolved`: Retry resolved; `validation.retry.scheduled`: Retry scheduled; `validation.returned`: Return. */
                 "X-Veriko-Event": components["parameters"]["WebhookEventHeader"];
-                /** @description Delivery identifier, the same one `GET /v1/webhooks/{id}/deliveries` shows. It stays stable across the retries of one delivery: use it to discard duplicates. */
+                /** @description Numeric delivery identifier, stable across its retries and visible in the delivery history. It serves to discard duplicates. */
                 "X-Veriko-Delivery-Id": components["parameters"]["WebhookDeliveryIdHeader"];
-                /** @description Send time of this attempt, in ISO 8601 UTC with a `Z` suffix. It is not signed: to discard an old delivery that someone replays, use `t` from the timestamped signature. */
+                /** @description Date and time this attempt was sent, in ISO 8601 UTC. It is not signed: against old replays, `t` from the timestamped signature prevails. */
                 "X-Veriko-Timestamp": components["parameters"]["WebhookTimestampHeader"];
+                /** @description Content type of the delivery body — `application/json; charset=utf-8`: Always JSON in UTF-8. */
+                "Content-Type": components["parameters"]["WebhookContentTypeHeader"];
+                /** @description Agent sending the delivery; by default, `Veriko-Webhook/1.0`. */
+                "User-Agent": components["parameters"]["WebhookUserAgentHeader"];
             };
             path?: never;
             cookie?: never;
@@ -14582,41 +14855,51 @@ export interface operations {
                  *     }
                  */
                 "application/json": components["schemas"]["WebhookValidationEvent"] & {
-                    /** @constant */
+                    /**
+                     * @description Event name — `validation.completed`: Verdict.
+                     * @constant
+                     */
                     event?: "validation.completed";
                 };
             };
         };
         responses: {
-            /** @description Receiver temporarily saturated. The delivery is retried on the retry schedule. */
+            /** @description The receiver asks for a retry due to temporary saturation. The delivery follows the retry schedule, unless that failure disables the endpoint. */
             408: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description Receiver rate limiting. The delivery is retried on the retry schedule. */
+            /** @description The receiver is rate limiting. The delivery follows the retry schedule, unless that failure disables the endpoint. */
             429: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description Delivery accepted. Any `2xx` status counts it as received and it is not retried; the body of your response is kept truncated to 2,048 bytes in the delivery history. */
+            /** @description Delivery accepted: it is not retried and the endpoint failure streak resets. The response body is kept truncated to 2,048 characters in the history. */
             "2XX": {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description Any other `4xx` signals a misconfigured receiver, and repeating the request does not fix it: the delivery is not retried and counts as a failure. */
+            /** @description Redirect not followed: it counts as a failure and the delivery is retried on the schedule, unless that failure disables the endpoint. */
+            "3XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Any other `4xx` is not retried. It counts as a delivery failure on its first attempt towards automatic deactivation. */
             "4XX": {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description Receiver error, network down or timeout. The delivery is retried on the retry schedule. */
+            /** @description Receiver error. The delivery is retried on the schedule, unless that failure disables the endpoint. */
             "5XX": {
                 headers: {
                     [name: string]: unknown;
@@ -14629,18 +14912,22 @@ export interface operations {
         parameters: {
             query?: never;
             header: {
-                /** @description Classic delivery signature: `sha256=` followed by the HMAC-SHA256, in hexadecimal, of the body exactly as received, computed with the endpoint secret. Compare it in constant time. */
+                /** @description Classic signature: `sha256=` plus the hexadecimal HMAC-SHA256 of the exact body, with the endpoint secret. It carries no timestamp; comparison must be constant-time. */
                 "X-Webhook-Signature": components["parameters"]["WebhookSignatureHeader"];
-                /** @description Delivery signature that includes the attempt time: `t=<Unix seconds>,v1=<hex>`, where `v1` is the HMAC-SHA256 of `<t>.<body>` with the endpoint secret. Each retry carries its own `t`; the recommended tolerance window is 5 minutes against `t`, not against the `timestamp` field of the body. */
+                /** @description Signature with the attempt time: `t=<unix_seconds>,v1=<hex>`, where `t` is the attempt time in Unix seconds and `v1` is the HMAC-SHA256 of `<t>.<body>` (the time, a dot and the body) with the endpoint secret. Each retry carries its own `t`; the recommended tolerance is 5 minutes against `t`. */
                 "X-Webhook-Signature-Timestamped": components["parameters"]["WebhookSignatureTimestampedHeader"];
-                /** @description Only during the 24 hours after the secret is regenerated: the same timestamped signature, with the same `t`, computed with the previous secret. It lets the receiver keep verifying deliveries while it adopts the new secret; outside that window it is not sent. */
+                /** @description Only during the grace period after the secret is regenerated, 24 hours by default: the same timestamped signature with the same `t`, computed with the previous secret. Outside the grace period it is not sent. */
                 "X-Webhook-Signature-Old"?: components["parameters"]["WebhookSignatureOldHeader"];
-                /** @description Event type that originated the delivery, for example `validation.completed`. It is the same value as the `event` field of the body. */
+                /** @description Event type of the delivery; it matches the `event` field of the body — `billing.invoice_upcoming`: Invoice upcoming; `billing.payment_failed`: Charge failed; `billing.payment_succeeded`: Charge succeeded; `billing.subscription_canceled`: Subscription canceled; `billing.trial_will_end`: Trial ending; `test`: Test send; `validation.completed`: Verdict; `validation.error`: Failure; `validation.failed`: Rejection; `validation.retry.exhausted`: Retries exhausted; `validation.retry.resolved`: Retry resolved; `validation.retry.scheduled`: Retry scheduled; `validation.returned`: Return. */
                 "X-Veriko-Event": components["parameters"]["WebhookEventHeader"];
-                /** @description Delivery identifier, the same one `GET /v1/webhooks/{id}/deliveries` shows. It stays stable across the retries of one delivery: use it to discard duplicates. */
+                /** @description Numeric delivery identifier, stable across its retries and visible in the delivery history. It serves to discard duplicates. */
                 "X-Veriko-Delivery-Id": components["parameters"]["WebhookDeliveryIdHeader"];
-                /** @description Send time of this attempt, in ISO 8601 UTC with a `Z` suffix. It is not signed: to discard an old delivery that someone replays, use `t` from the timestamped signature. */
+                /** @description Date and time this attempt was sent, in ISO 8601 UTC. It is not signed: against old replays, `t` from the timestamped signature prevails. */
                 "X-Veriko-Timestamp": components["parameters"]["WebhookTimestampHeader"];
+                /** @description Content type of the delivery body — `application/json; charset=utf-8`: Always JSON in UTF-8. */
+                "Content-Type": components["parameters"]["WebhookContentTypeHeader"];
+                /** @description Agent sending the delivery; by default, `Veriko-Webhook/1.0`. */
+                "User-Agent": components["parameters"]["WebhookUserAgentHeader"];
             };
             path?: never;
             cookie?: never;
@@ -14678,41 +14965,51 @@ export interface operations {
                  *     }
                  */
                 "application/json": components["schemas"]["WebhookValidationEvent"] & {
-                    /** @constant */
+                    /**
+                     * @description Event name — `validation.failed`: Rejection.
+                     * @constant
+                     */
                     event?: "validation.failed";
                 };
             };
         };
         responses: {
-            /** @description Receiver temporarily saturated. The delivery is retried on the retry schedule. */
+            /** @description The receiver asks for a retry due to temporary saturation. The delivery follows the retry schedule, unless that failure disables the endpoint. */
             408: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description Receiver rate limiting. The delivery is retried on the retry schedule. */
+            /** @description The receiver is rate limiting. The delivery follows the retry schedule, unless that failure disables the endpoint. */
             429: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description Delivery accepted. Any `2xx` status counts it as received and it is not retried; the body of your response is kept truncated to 2,048 bytes in the delivery history. */
+            /** @description Delivery accepted: it is not retried and the endpoint failure streak resets. The response body is kept truncated to 2,048 characters in the history. */
             "2XX": {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description Any other `4xx` signals a misconfigured receiver, and repeating the request does not fix it: the delivery is not retried and counts as a failure. */
+            /** @description Redirect not followed: it counts as a failure and the delivery is retried on the schedule, unless that failure disables the endpoint. */
+            "3XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Any other `4xx` is not retried. It counts as a delivery failure on its first attempt towards automatic deactivation. */
             "4XX": {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description Receiver error, network down or timeout. The delivery is retried on the retry schedule. */
+            /** @description Receiver error. The delivery is retried on the schedule, unless that failure disables the endpoint. */
             "5XX": {
                 headers: {
                     [name: string]: unknown;
@@ -14725,18 +15022,22 @@ export interface operations {
         parameters: {
             query?: never;
             header: {
-                /** @description Classic delivery signature: `sha256=` followed by the HMAC-SHA256, in hexadecimal, of the body exactly as received, computed with the endpoint secret. Compare it in constant time. */
+                /** @description Classic signature: `sha256=` plus the hexadecimal HMAC-SHA256 of the exact body, with the endpoint secret. It carries no timestamp; comparison must be constant-time. */
                 "X-Webhook-Signature": components["parameters"]["WebhookSignatureHeader"];
-                /** @description Delivery signature that includes the attempt time: `t=<Unix seconds>,v1=<hex>`, where `v1` is the HMAC-SHA256 of `<t>.<body>` with the endpoint secret. Each retry carries its own `t`; the recommended tolerance window is 5 minutes against `t`, not against the `timestamp` field of the body. */
+                /** @description Signature with the attempt time: `t=<unix_seconds>,v1=<hex>`, where `t` is the attempt time in Unix seconds and `v1` is the HMAC-SHA256 of `<t>.<body>` (the time, a dot and the body) with the endpoint secret. Each retry carries its own `t`; the recommended tolerance is 5 minutes against `t`. */
                 "X-Webhook-Signature-Timestamped": components["parameters"]["WebhookSignatureTimestampedHeader"];
-                /** @description Only during the 24 hours after the secret is regenerated: the same timestamped signature, with the same `t`, computed with the previous secret. It lets the receiver keep verifying deliveries while it adopts the new secret; outside that window it is not sent. */
+                /** @description Only during the grace period after the secret is regenerated, 24 hours by default: the same timestamped signature with the same `t`, computed with the previous secret. Outside the grace period it is not sent. */
                 "X-Webhook-Signature-Old"?: components["parameters"]["WebhookSignatureOldHeader"];
-                /** @description Event type that originated the delivery, for example `validation.completed`. It is the same value as the `event` field of the body. */
+                /** @description Event type of the delivery; it matches the `event` field of the body — `billing.invoice_upcoming`: Invoice upcoming; `billing.payment_failed`: Charge failed; `billing.payment_succeeded`: Charge succeeded; `billing.subscription_canceled`: Subscription canceled; `billing.trial_will_end`: Trial ending; `test`: Test send; `validation.completed`: Verdict; `validation.error`: Failure; `validation.failed`: Rejection; `validation.retry.exhausted`: Retries exhausted; `validation.retry.resolved`: Retry resolved; `validation.retry.scheduled`: Retry scheduled; `validation.returned`: Return. */
                 "X-Veriko-Event": components["parameters"]["WebhookEventHeader"];
-                /** @description Delivery identifier, the same one `GET /v1/webhooks/{id}/deliveries` shows. It stays stable across the retries of one delivery: use it to discard duplicates. */
+                /** @description Numeric delivery identifier, stable across its retries and visible in the delivery history. It serves to discard duplicates. */
                 "X-Veriko-Delivery-Id": components["parameters"]["WebhookDeliveryIdHeader"];
-                /** @description Send time of this attempt, in ISO 8601 UTC with a `Z` suffix. It is not signed: to discard an old delivery that someone replays, use `t` from the timestamped signature. */
+                /** @description Date and time this attempt was sent, in ISO 8601 UTC. It is not signed: against old replays, `t` from the timestamped signature prevails. */
                 "X-Veriko-Timestamp": components["parameters"]["WebhookTimestampHeader"];
+                /** @description Content type of the delivery body — `application/json; charset=utf-8`: Always JSON in UTF-8. */
+                "Content-Type": components["parameters"]["WebhookContentTypeHeader"];
+                /** @description Agent sending the delivery; by default, `Veriko-Webhook/1.0`. */
+                "User-Agent": components["parameters"]["WebhookUserAgentHeader"];
             };
             path?: never;
             cookie?: never;
@@ -14753,7 +15054,7 @@ export interface operations {
                  *         "attributes": {
                  *           "validation_type": "direct",
                  *           "status": "error",
-                 *           "banxico_status": "error",
+                 *           "banxico_status": "pending",
                  *           "processing_time_ms": 1320,
                  *           "created_at": "2026-07-21T05:00:00Z",
                  *           "completed_at": "2026-07-21T05:00:05Z",
@@ -14774,41 +15075,51 @@ export interface operations {
                  *     }
                  */
                 "application/json": (components["schemas"]["WebhookValidationEvent"] & {
-                    /** @constant */
+                    /**
+                     * @description Event name — `validation.error`: Failure.
+                     * @constant
+                     */
                     event?: "validation.error";
                 }) | components["schemas"]["WebhookValidationErrorSummaryEvent"];
             };
         };
         responses: {
-            /** @description Receiver temporarily saturated. The delivery is retried on the retry schedule. */
+            /** @description The receiver asks for a retry due to temporary saturation. The delivery follows the retry schedule, unless that failure disables the endpoint. */
             408: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description Receiver rate limiting. The delivery is retried on the retry schedule. */
+            /** @description The receiver is rate limiting. The delivery follows the retry schedule, unless that failure disables the endpoint. */
             429: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description Delivery accepted. Any `2xx` status counts it as received and it is not retried; the body of your response is kept truncated to 2,048 bytes in the delivery history. */
+            /** @description Delivery accepted: it is not retried and the endpoint failure streak resets. The response body is kept truncated to 2,048 characters in the history. */
             "2XX": {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description Any other `4xx` signals a misconfigured receiver, and repeating the request does not fix it: the delivery is not retried and counts as a failure. */
+            /** @description Redirect not followed: it counts as a failure and the delivery is retried on the schedule, unless that failure disables the endpoint. */
+            "3XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Any other `4xx` is not retried. It counts as a delivery failure on its first attempt towards automatic deactivation. */
             "4XX": {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description Receiver error, network down or timeout. The delivery is retried on the retry schedule. */
+            /** @description Receiver error. The delivery is retried on the schedule, unless that failure disables the endpoint. */
             "5XX": {
                 headers: {
                     [name: string]: unknown;
@@ -14821,18 +15132,22 @@ export interface operations {
         parameters: {
             query?: never;
             header: {
-                /** @description Classic delivery signature: `sha256=` followed by the HMAC-SHA256, in hexadecimal, of the body exactly as received, computed with the endpoint secret. Compare it in constant time. */
+                /** @description Classic signature: `sha256=` plus the hexadecimal HMAC-SHA256 of the exact body, with the endpoint secret. It carries no timestamp; comparison must be constant-time. */
                 "X-Webhook-Signature": components["parameters"]["WebhookSignatureHeader"];
-                /** @description Delivery signature that includes the attempt time: `t=<Unix seconds>,v1=<hex>`, where `v1` is the HMAC-SHA256 of `<t>.<body>` with the endpoint secret. Each retry carries its own `t`; the recommended tolerance window is 5 minutes against `t`, not against the `timestamp` field of the body. */
+                /** @description Signature with the attempt time: `t=<unix_seconds>,v1=<hex>`, where `t` is the attempt time in Unix seconds and `v1` is the HMAC-SHA256 of `<t>.<body>` (the time, a dot and the body) with the endpoint secret. Each retry carries its own `t`; the recommended tolerance is 5 minutes against `t`. */
                 "X-Webhook-Signature-Timestamped": components["parameters"]["WebhookSignatureTimestampedHeader"];
-                /** @description Only during the 24 hours after the secret is regenerated: the same timestamped signature, with the same `t`, computed with the previous secret. It lets the receiver keep verifying deliveries while it adopts the new secret; outside that window it is not sent. */
+                /** @description Only during the grace period after the secret is regenerated, 24 hours by default: the same timestamped signature with the same `t`, computed with the previous secret. Outside the grace period it is not sent. */
                 "X-Webhook-Signature-Old"?: components["parameters"]["WebhookSignatureOldHeader"];
-                /** @description Event type that originated the delivery, for example `validation.completed`. It is the same value as the `event` field of the body. */
+                /** @description Event type of the delivery; it matches the `event` field of the body — `billing.invoice_upcoming`: Invoice upcoming; `billing.payment_failed`: Charge failed; `billing.payment_succeeded`: Charge succeeded; `billing.subscription_canceled`: Subscription canceled; `billing.trial_will_end`: Trial ending; `test`: Test send; `validation.completed`: Verdict; `validation.error`: Failure; `validation.failed`: Rejection; `validation.retry.exhausted`: Retries exhausted; `validation.retry.resolved`: Retry resolved; `validation.retry.scheduled`: Retry scheduled; `validation.returned`: Return. */
                 "X-Veriko-Event": components["parameters"]["WebhookEventHeader"];
-                /** @description Delivery identifier, the same one `GET /v1/webhooks/{id}/deliveries` shows. It stays stable across the retries of one delivery: use it to discard duplicates. */
+                /** @description Numeric delivery identifier, stable across its retries and visible in the delivery history. It serves to discard duplicates. */
                 "X-Veriko-Delivery-Id": components["parameters"]["WebhookDeliveryIdHeader"];
-                /** @description Send time of this attempt, in ISO 8601 UTC with a `Z` suffix. It is not signed: to discard an old delivery that someone replays, use `t` from the timestamped signature. */
+                /** @description Date and time this attempt was sent, in ISO 8601 UTC. It is not signed: against old replays, `t` from the timestamped signature prevails. */
                 "X-Veriko-Timestamp": components["parameters"]["WebhookTimestampHeader"];
+                /** @description Content type of the delivery body — `application/json; charset=utf-8`: Always JSON in UTF-8. */
+                "Content-Type": components["parameters"]["WebhookContentTypeHeader"];
+                /** @description Agent sending the delivery; by default, `Veriko-Webhook/1.0`. */
+                "User-Agent": components["parameters"]["WebhookUserAgentHeader"];
             };
             path?: never;
             cookie?: never;
@@ -14848,15 +15163,15 @@ export interface operations {
                  *         "id": "3fa85f64-5717-4562-b3fc-2c963f66afa6",
                  *         "attributes": {
                  *           "validation_type": "direct",
-                 *           "status": "processing",
-                 *           "banxico_status": "pending",
+                 *           "status": "not_found",
+                 *           "banxico_status": "not_found",
                  *           "processing_time_ms": 1320,
                  *           "created_at": "2026-07-21T05:00:00Z",
-                 *           "completed_at": null,
+                 *           "completed_at": "2026-07-21T05:00:05Z",
                  *           "client_ref": "orden-4812",
                  *           "retry_state": {
                  *             "enabled": true,
-                 *             "attempts_completed": 1,
+                 *             "attempts_completed": 0,
                  *             "next_attempt_at": "2026-07-21T05:05:05Z",
                  *             "resolved_at": null,
                  *             "exhausted_at": null,
@@ -14877,41 +15192,51 @@ export interface operations {
                  *     }
                  */
                 "application/json": components["schemas"]["WebhookValidationEvent"] & {
-                    /** @constant */
+                    /**
+                     * @description Event name — `validation.retry.scheduled`: Retry scheduled.
+                     * @constant
+                     */
                     event?: "validation.retry.scheduled";
                 };
             };
         };
         responses: {
-            /** @description Receiver temporarily saturated. The delivery is retried on the retry schedule. */
+            /** @description The receiver asks for a retry due to temporary saturation. The delivery follows the retry schedule, unless that failure disables the endpoint. */
             408: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description Receiver rate limiting. The delivery is retried on the retry schedule. */
+            /** @description The receiver is rate limiting. The delivery follows the retry schedule, unless that failure disables the endpoint. */
             429: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description Delivery accepted. Any `2xx` status counts it as received and it is not retried; the body of your response is kept truncated to 2,048 bytes in the delivery history. */
+            /** @description Delivery accepted: it is not retried and the endpoint failure streak resets. The response body is kept truncated to 2,048 characters in the history. */
             "2XX": {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description Any other `4xx` signals a misconfigured receiver, and repeating the request does not fix it: the delivery is not retried and counts as a failure. */
+            /** @description Redirect not followed: it counts as a failure and the delivery is retried on the schedule, unless that failure disables the endpoint. */
+            "3XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Any other `4xx` is not retried. It counts as a delivery failure on its first attempt towards automatic deactivation. */
             "4XX": {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description Receiver error, network down or timeout. The delivery is retried on the retry schedule. */
+            /** @description Receiver error. The delivery is retried on the schedule, unless that failure disables the endpoint. */
             "5XX": {
                 headers: {
                     [name: string]: unknown;
@@ -14924,18 +15249,22 @@ export interface operations {
         parameters: {
             query?: never;
             header: {
-                /** @description Classic delivery signature: `sha256=` followed by the HMAC-SHA256, in hexadecimal, of the body exactly as received, computed with the endpoint secret. Compare it in constant time. */
+                /** @description Classic signature: `sha256=` plus the hexadecimal HMAC-SHA256 of the exact body, with the endpoint secret. It carries no timestamp; comparison must be constant-time. */
                 "X-Webhook-Signature": components["parameters"]["WebhookSignatureHeader"];
-                /** @description Delivery signature that includes the attempt time: `t=<Unix seconds>,v1=<hex>`, where `v1` is the HMAC-SHA256 of `<t>.<body>` with the endpoint secret. Each retry carries its own `t`; the recommended tolerance window is 5 minutes against `t`, not against the `timestamp` field of the body. */
+                /** @description Signature with the attempt time: `t=<unix_seconds>,v1=<hex>`, where `t` is the attempt time in Unix seconds and `v1` is the HMAC-SHA256 of `<t>.<body>` (the time, a dot and the body) with the endpoint secret. Each retry carries its own `t`; the recommended tolerance is 5 minutes against `t`. */
                 "X-Webhook-Signature-Timestamped": components["parameters"]["WebhookSignatureTimestampedHeader"];
-                /** @description Only during the 24 hours after the secret is regenerated: the same timestamped signature, with the same `t`, computed with the previous secret. It lets the receiver keep verifying deliveries while it adopts the new secret; outside that window it is not sent. */
+                /** @description Only during the grace period after the secret is regenerated, 24 hours by default: the same timestamped signature with the same `t`, computed with the previous secret. Outside the grace period it is not sent. */
                 "X-Webhook-Signature-Old"?: components["parameters"]["WebhookSignatureOldHeader"];
-                /** @description Event type that originated the delivery, for example `validation.completed`. It is the same value as the `event` field of the body. */
+                /** @description Event type of the delivery; it matches the `event` field of the body — `billing.invoice_upcoming`: Invoice upcoming; `billing.payment_failed`: Charge failed; `billing.payment_succeeded`: Charge succeeded; `billing.subscription_canceled`: Subscription canceled; `billing.trial_will_end`: Trial ending; `test`: Test send; `validation.completed`: Verdict; `validation.error`: Failure; `validation.failed`: Rejection; `validation.retry.exhausted`: Retries exhausted; `validation.retry.resolved`: Retry resolved; `validation.retry.scheduled`: Retry scheduled; `validation.returned`: Return. */
                 "X-Veriko-Event": components["parameters"]["WebhookEventHeader"];
-                /** @description Delivery identifier, the same one `GET /v1/webhooks/{id}/deliveries` shows. It stays stable across the retries of one delivery: use it to discard duplicates. */
+                /** @description Numeric delivery identifier, stable across its retries and visible in the delivery history. It serves to discard duplicates. */
                 "X-Veriko-Delivery-Id": components["parameters"]["WebhookDeliveryIdHeader"];
-                /** @description Send time of this attempt, in ISO 8601 UTC with a `Z` suffix. It is not signed: to discard an old delivery that someone replays, use `t` from the timestamped signature. */
+                /** @description Date and time this attempt was sent, in ISO 8601 UTC. It is not signed: against old replays, `t` from the timestamped signature prevails. */
                 "X-Veriko-Timestamp": components["parameters"]["WebhookTimestampHeader"];
+                /** @description Content type of the delivery body — `application/json; charset=utf-8`: Always JSON in UTF-8. */
+                "Content-Type": components["parameters"]["WebhookContentTypeHeader"];
+                /** @description Agent sending the delivery; by default, `Veriko-Webhook/1.0`. */
+                "User-Agent": components["parameters"]["WebhookUserAgentHeader"];
             };
             path?: never;
             cookie?: never;
@@ -14991,41 +15320,51 @@ export interface operations {
                  *     }
                  */
                 "application/json": components["schemas"]["WebhookValidationEvent"] & {
-                    /** @constant */
+                    /**
+                     * @description Event name — `validation.retry.resolved`: Retry resolved.
+                     * @constant
+                     */
                     event?: "validation.retry.resolved";
                 };
             };
         };
         responses: {
-            /** @description Receiver temporarily saturated. The delivery is retried on the retry schedule. */
+            /** @description The receiver asks for a retry due to temporary saturation. The delivery follows the retry schedule, unless that failure disables the endpoint. */
             408: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description Receiver rate limiting. The delivery is retried on the retry schedule. */
+            /** @description The receiver is rate limiting. The delivery follows the retry schedule, unless that failure disables the endpoint. */
             429: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description Delivery accepted. Any `2xx` status counts it as received and it is not retried; the body of your response is kept truncated to 2,048 bytes in the delivery history. */
+            /** @description Delivery accepted: it is not retried and the endpoint failure streak resets. The response body is kept truncated to 2,048 characters in the history. */
             "2XX": {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description Any other `4xx` signals a misconfigured receiver, and repeating the request does not fix it: the delivery is not retried and counts as a failure. */
+            /** @description Redirect not followed: it counts as a failure and the delivery is retried on the schedule, unless that failure disables the endpoint. */
+            "3XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Any other `4xx` is not retried. It counts as a delivery failure on its first attempt towards automatic deactivation. */
             "4XX": {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description Receiver error, network down or timeout. The delivery is retried on the retry schedule. */
+            /** @description Receiver error. The delivery is retried on the schedule, unless that failure disables the endpoint. */
             "5XX": {
                 headers: {
                     [name: string]: unknown;
@@ -15038,18 +15377,22 @@ export interface operations {
         parameters: {
             query?: never;
             header: {
-                /** @description Classic delivery signature: `sha256=` followed by the HMAC-SHA256, in hexadecimal, of the body exactly as received, computed with the endpoint secret. Compare it in constant time. */
+                /** @description Classic signature: `sha256=` plus the hexadecimal HMAC-SHA256 of the exact body, with the endpoint secret. It carries no timestamp; comparison must be constant-time. */
                 "X-Webhook-Signature": components["parameters"]["WebhookSignatureHeader"];
-                /** @description Delivery signature that includes the attempt time: `t=<Unix seconds>,v1=<hex>`, where `v1` is the HMAC-SHA256 of `<t>.<body>` with the endpoint secret. Each retry carries its own `t`; the recommended tolerance window is 5 minutes against `t`, not against the `timestamp` field of the body. */
+                /** @description Signature with the attempt time: `t=<unix_seconds>,v1=<hex>`, where `t` is the attempt time in Unix seconds and `v1` is the HMAC-SHA256 of `<t>.<body>` (the time, a dot and the body) with the endpoint secret. Each retry carries its own `t`; the recommended tolerance is 5 minutes against `t`. */
                 "X-Webhook-Signature-Timestamped": components["parameters"]["WebhookSignatureTimestampedHeader"];
-                /** @description Only during the 24 hours after the secret is regenerated: the same timestamped signature, with the same `t`, computed with the previous secret. It lets the receiver keep verifying deliveries while it adopts the new secret; outside that window it is not sent. */
+                /** @description Only during the grace period after the secret is regenerated, 24 hours by default: the same timestamped signature with the same `t`, computed with the previous secret. Outside the grace period it is not sent. */
                 "X-Webhook-Signature-Old"?: components["parameters"]["WebhookSignatureOldHeader"];
-                /** @description Event type that originated the delivery, for example `validation.completed`. It is the same value as the `event` field of the body. */
+                /** @description Event type of the delivery; it matches the `event` field of the body — `billing.invoice_upcoming`: Invoice upcoming; `billing.payment_failed`: Charge failed; `billing.payment_succeeded`: Charge succeeded; `billing.subscription_canceled`: Subscription canceled; `billing.trial_will_end`: Trial ending; `test`: Test send; `validation.completed`: Verdict; `validation.error`: Failure; `validation.failed`: Rejection; `validation.retry.exhausted`: Retries exhausted; `validation.retry.resolved`: Retry resolved; `validation.retry.scheduled`: Retry scheduled; `validation.returned`: Return. */
                 "X-Veriko-Event": components["parameters"]["WebhookEventHeader"];
-                /** @description Delivery identifier, the same one `GET /v1/webhooks/{id}/deliveries` shows. It stays stable across the retries of one delivery: use it to discard duplicates. */
+                /** @description Numeric delivery identifier, stable across its retries and visible in the delivery history. It serves to discard duplicates. */
                 "X-Veriko-Delivery-Id": components["parameters"]["WebhookDeliveryIdHeader"];
-                /** @description Send time of this attempt, in ISO 8601 UTC with a `Z` suffix. It is not signed: to discard an old delivery that someone replays, use `t` from the timestamped signature. */
+                /** @description Date and time this attempt was sent, in ISO 8601 UTC. It is not signed: against old replays, `t` from the timestamped signature prevails. */
                 "X-Veriko-Timestamp": components["parameters"]["WebhookTimestampHeader"];
+                /** @description Content type of the delivery body — `application/json; charset=utf-8`: Always JSON in UTF-8. */
+                "Content-Type": components["parameters"]["WebhookContentTypeHeader"];
+                /** @description Agent sending the delivery; by default, `Veriko-Webhook/1.0`. */
+                "User-Agent": components["parameters"]["WebhookUserAgentHeader"];
             };
             path?: never;
             cookie?: never;
@@ -15094,41 +15437,51 @@ export interface operations {
                  *     }
                  */
                 "application/json": components["schemas"]["WebhookValidationEvent"] & {
-                    /** @constant */
+                    /**
+                     * @description Event name — `validation.retry.exhausted`: Retries exhausted.
+                     * @constant
+                     */
                     event?: "validation.retry.exhausted";
                 };
             };
         };
         responses: {
-            /** @description Receiver temporarily saturated. The delivery is retried on the retry schedule. */
+            /** @description The receiver asks for a retry due to temporary saturation. The delivery follows the retry schedule, unless that failure disables the endpoint. */
             408: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description Receiver rate limiting. The delivery is retried on the retry schedule. */
+            /** @description The receiver is rate limiting. The delivery follows the retry schedule, unless that failure disables the endpoint. */
             429: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description Delivery accepted. Any `2xx` status counts it as received and it is not retried; the body of your response is kept truncated to 2,048 bytes in the delivery history. */
+            /** @description Delivery accepted: it is not retried and the endpoint failure streak resets. The response body is kept truncated to 2,048 characters in the history. */
             "2XX": {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description Any other `4xx` signals a misconfigured receiver, and repeating the request does not fix it: the delivery is not retried and counts as a failure. */
+            /** @description Redirect not followed: it counts as a failure and the delivery is retried on the schedule, unless that failure disables the endpoint. */
+            "3XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Any other `4xx` is not retried. It counts as a delivery failure on its first attempt towards automatic deactivation. */
             "4XX": {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description Receiver error, network down or timeout. The delivery is retried on the retry schedule. */
+            /** @description Receiver error. The delivery is retried on the schedule, unless that failure disables the endpoint. */
             "5XX": {
                 headers: {
                     [name: string]: unknown;
@@ -15141,18 +15494,22 @@ export interface operations {
         parameters: {
             query?: never;
             header: {
-                /** @description Classic delivery signature: `sha256=` followed by the HMAC-SHA256, in hexadecimal, of the body exactly as received, computed with the endpoint secret. Compare it in constant time. */
+                /** @description Classic signature: `sha256=` plus the hexadecimal HMAC-SHA256 of the exact body, with the endpoint secret. It carries no timestamp; comparison must be constant-time. */
                 "X-Webhook-Signature": components["parameters"]["WebhookSignatureHeader"];
-                /** @description Delivery signature that includes the attempt time: `t=<Unix seconds>,v1=<hex>`, where `v1` is the HMAC-SHA256 of `<t>.<body>` with the endpoint secret. Each retry carries its own `t`; the recommended tolerance window is 5 minutes against `t`, not against the `timestamp` field of the body. */
+                /** @description Signature with the attempt time: `t=<unix_seconds>,v1=<hex>`, where `t` is the attempt time in Unix seconds and `v1` is the HMAC-SHA256 of `<t>.<body>` (the time, a dot and the body) with the endpoint secret. Each retry carries its own `t`; the recommended tolerance is 5 minutes against `t`. */
                 "X-Webhook-Signature-Timestamped": components["parameters"]["WebhookSignatureTimestampedHeader"];
-                /** @description Only during the 24 hours after the secret is regenerated: the same timestamped signature, with the same `t`, computed with the previous secret. It lets the receiver keep verifying deliveries while it adopts the new secret; outside that window it is not sent. */
+                /** @description Only during the grace period after the secret is regenerated, 24 hours by default: the same timestamped signature with the same `t`, computed with the previous secret. Outside the grace period it is not sent. */
                 "X-Webhook-Signature-Old"?: components["parameters"]["WebhookSignatureOldHeader"];
-                /** @description Event type that originated the delivery, for example `validation.completed`. It is the same value as the `event` field of the body. */
+                /** @description Event type of the delivery; it matches the `event` field of the body — `billing.invoice_upcoming`: Invoice upcoming; `billing.payment_failed`: Charge failed; `billing.payment_succeeded`: Charge succeeded; `billing.subscription_canceled`: Subscription canceled; `billing.trial_will_end`: Trial ending; `test`: Test send; `validation.completed`: Verdict; `validation.error`: Failure; `validation.failed`: Rejection; `validation.retry.exhausted`: Retries exhausted; `validation.retry.resolved`: Retry resolved; `validation.retry.scheduled`: Retry scheduled; `validation.returned`: Return. */
                 "X-Veriko-Event": components["parameters"]["WebhookEventHeader"];
-                /** @description Delivery identifier, the same one `GET /v1/webhooks/{id}/deliveries` shows. It stays stable across the retries of one delivery: use it to discard duplicates. */
+                /** @description Numeric delivery identifier, stable across its retries and visible in the delivery history. It serves to discard duplicates. */
                 "X-Veriko-Delivery-Id": components["parameters"]["WebhookDeliveryIdHeader"];
-                /** @description Send time of this attempt, in ISO 8601 UTC with a `Z` suffix. It is not signed: to discard an old delivery that someone replays, use `t` from the timestamped signature. */
+                /** @description Date and time this attempt was sent, in ISO 8601 UTC. It is not signed: against old replays, `t` from the timestamped signature prevails. */
                 "X-Veriko-Timestamp": components["parameters"]["WebhookTimestampHeader"];
+                /** @description Content type of the delivery body — `application/json; charset=utf-8`: Always JSON in UTF-8. */
+                "Content-Type": components["parameters"]["WebhookContentTypeHeader"];
+                /** @description Agent sending the delivery; by default, `Veriko-Webhook/1.0`. */
+                "User-Agent": components["parameters"]["WebhookUserAgentHeader"];
             };
             path?: never;
             cookie?: never;
@@ -15206,41 +15563,51 @@ export interface operations {
                  *     }
                  */
                 "application/json": components["schemas"]["WebhookValidationEvent"] & {
-                    /** @constant */
+                    /**
+                     * @description Event name — `validation.returned`: Return.
+                     * @constant
+                     */
                     event?: "validation.returned";
                 };
             };
         };
         responses: {
-            /** @description Receiver temporarily saturated. The delivery is retried on the retry schedule. */
+            /** @description The receiver asks for a retry due to temporary saturation. The delivery follows the retry schedule, unless that failure disables the endpoint. */
             408: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description Receiver rate limiting. The delivery is retried on the retry schedule. */
+            /** @description The receiver is rate limiting. The delivery follows the retry schedule, unless that failure disables the endpoint. */
             429: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description Delivery accepted. Any `2xx` status counts it as received and it is not retried; the body of your response is kept truncated to 2,048 bytes in the delivery history. */
+            /** @description Delivery accepted: it is not retried and the endpoint failure streak resets. The response body is kept truncated to 2,048 characters in the history. */
             "2XX": {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description Any other `4xx` signals a misconfigured receiver, and repeating the request does not fix it: the delivery is not retried and counts as a failure. */
+            /** @description Redirect not followed: it counts as a failure and the delivery is retried on the schedule, unless that failure disables the endpoint. */
+            "3XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Any other `4xx` is not retried. It counts as a delivery failure on its first attempt towards automatic deactivation. */
             "4XX": {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description Receiver error, network down or timeout. The delivery is retried on the retry schedule. */
+            /** @description Receiver error. The delivery is retried on the schedule, unless that failure disables the endpoint. */
             "5XX": {
                 headers: {
                     [name: string]: unknown;
@@ -15253,18 +15620,22 @@ export interface operations {
         parameters: {
             query?: never;
             header: {
-                /** @description Classic delivery signature: `sha256=` followed by the HMAC-SHA256, in hexadecimal, of the body exactly as received, computed with the endpoint secret. Compare it in constant time. */
+                /** @description Classic signature: `sha256=` plus the hexadecimal HMAC-SHA256 of the exact body, with the endpoint secret. It carries no timestamp; comparison must be constant-time. */
                 "X-Webhook-Signature": components["parameters"]["WebhookSignatureHeader"];
-                /** @description Delivery signature that includes the attempt time: `t=<Unix seconds>,v1=<hex>`, where `v1` is the HMAC-SHA256 of `<t>.<body>` with the endpoint secret. Each retry carries its own `t`; the recommended tolerance window is 5 minutes against `t`, not against the `timestamp` field of the body. */
+                /** @description Signature with the attempt time: `t=<unix_seconds>,v1=<hex>`, where `t` is the attempt time in Unix seconds and `v1` is the HMAC-SHA256 of `<t>.<body>` (the time, a dot and the body) with the endpoint secret. Each retry carries its own `t`; the recommended tolerance is 5 minutes against `t`. */
                 "X-Webhook-Signature-Timestamped": components["parameters"]["WebhookSignatureTimestampedHeader"];
-                /** @description Only during the 24 hours after the secret is regenerated: the same timestamped signature, with the same `t`, computed with the previous secret. It lets the receiver keep verifying deliveries while it adopts the new secret; outside that window it is not sent. */
+                /** @description Only during the grace period after the secret is regenerated, 24 hours by default: the same timestamped signature with the same `t`, computed with the previous secret. Outside the grace period it is not sent. */
                 "X-Webhook-Signature-Old"?: components["parameters"]["WebhookSignatureOldHeader"];
-                /** @description Event type that originated the delivery, for example `validation.completed`. It is the same value as the `event` field of the body. */
+                /** @description Event type of the delivery; it matches the `event` field of the body — `billing.invoice_upcoming`: Invoice upcoming; `billing.payment_failed`: Charge failed; `billing.payment_succeeded`: Charge succeeded; `billing.subscription_canceled`: Subscription canceled; `billing.trial_will_end`: Trial ending; `test`: Test send; `validation.completed`: Verdict; `validation.error`: Failure; `validation.failed`: Rejection; `validation.retry.exhausted`: Retries exhausted; `validation.retry.resolved`: Retry resolved; `validation.retry.scheduled`: Retry scheduled; `validation.returned`: Return. */
                 "X-Veriko-Event": components["parameters"]["WebhookEventHeader"];
-                /** @description Delivery identifier, the same one `GET /v1/webhooks/{id}/deliveries` shows. It stays stable across the retries of one delivery: use it to discard duplicates. */
+                /** @description Numeric delivery identifier, stable across its retries and visible in the delivery history. It serves to discard duplicates. */
                 "X-Veriko-Delivery-Id": components["parameters"]["WebhookDeliveryIdHeader"];
-                /** @description Send time of this attempt, in ISO 8601 UTC with a `Z` suffix. It is not signed: to discard an old delivery that someone replays, use `t` from the timestamped signature. */
+                /** @description Date and time this attempt was sent, in ISO 8601 UTC. It is not signed: against old replays, `t` from the timestamped signature prevails. */
                 "X-Veriko-Timestamp": components["parameters"]["WebhookTimestampHeader"];
+                /** @description Content type of the delivery body — `application/json; charset=utf-8`: Always JSON in UTF-8. */
+                "Content-Type": components["parameters"]["WebhookContentTypeHeader"];
+                /** @description Agent sending the delivery; by default, `Veriko-Webhook/1.0`. */
+                "User-Agent": components["parameters"]["WebhookUserAgentHeader"];
             };
             path?: never;
             cookie?: never;
@@ -15291,35 +15662,42 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Receiver temporarily saturated. The delivery is retried on the retry schedule. */
+            /** @description The receiver asks for a retry due to temporary saturation. The delivery follows the retry schedule, unless that failure disables the endpoint. */
             408: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description Receiver rate limiting. The delivery is retried on the retry schedule. */
+            /** @description The receiver is rate limiting. The delivery follows the retry schedule, unless that failure disables the endpoint. */
             429: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description Delivery accepted. Any `2xx` status counts it as received and it is not retried; the body of your response is kept truncated to 2,048 bytes in the delivery history. */
+            /** @description Delivery accepted: it is not retried and the endpoint failure streak resets. The response body is kept truncated to 2,048 characters in the history. */
             "2XX": {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description Any other `4xx` signals a misconfigured receiver, and repeating the request does not fix it: the delivery is not retried and counts as a failure. */
+            /** @description Redirect not followed: it counts as a failure and the delivery is retried on the schedule, unless that failure disables the endpoint. */
+            "3XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Any other `4xx` is not retried. It counts as a delivery failure on its first attempt towards automatic deactivation. */
             "4XX": {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description Receiver error, network down or timeout. The delivery is retried on the retry schedule. */
+            /** @description Receiver error. The delivery is retried on the schedule, unless that failure disables the endpoint. */
             "5XX": {
                 headers: {
                     [name: string]: unknown;
@@ -15332,18 +15710,22 @@ export interface operations {
         parameters: {
             query?: never;
             header: {
-                /** @description Classic delivery signature: `sha256=` followed by the HMAC-SHA256, in hexadecimal, of the body exactly as received, computed with the endpoint secret. Compare it in constant time. */
+                /** @description Classic signature: `sha256=` plus the hexadecimal HMAC-SHA256 of the exact body, with the endpoint secret. It carries no timestamp; comparison must be constant-time. */
                 "X-Webhook-Signature": components["parameters"]["WebhookSignatureHeader"];
-                /** @description Delivery signature that includes the attempt time: `t=<Unix seconds>,v1=<hex>`, where `v1` is the HMAC-SHA256 of `<t>.<body>` with the endpoint secret. Each retry carries its own `t`; the recommended tolerance window is 5 minutes against `t`, not against the `timestamp` field of the body. */
+                /** @description Signature with the attempt time: `t=<unix_seconds>,v1=<hex>`, where `t` is the attempt time in Unix seconds and `v1` is the HMAC-SHA256 of `<t>.<body>` (the time, a dot and the body) with the endpoint secret. Each retry carries its own `t`; the recommended tolerance is 5 minutes against `t`. */
                 "X-Webhook-Signature-Timestamped": components["parameters"]["WebhookSignatureTimestampedHeader"];
-                /** @description Only during the 24 hours after the secret is regenerated: the same timestamped signature, with the same `t`, computed with the previous secret. It lets the receiver keep verifying deliveries while it adopts the new secret; outside that window it is not sent. */
+                /** @description Only during the grace period after the secret is regenerated, 24 hours by default: the same timestamped signature with the same `t`, computed with the previous secret. Outside the grace period it is not sent. */
                 "X-Webhook-Signature-Old"?: components["parameters"]["WebhookSignatureOldHeader"];
-                /** @description Event type that originated the delivery, for example `validation.completed`. It is the same value as the `event` field of the body. */
+                /** @description Event type of the delivery; it matches the `event` field of the body — `billing.invoice_upcoming`: Invoice upcoming; `billing.payment_failed`: Charge failed; `billing.payment_succeeded`: Charge succeeded; `billing.subscription_canceled`: Subscription canceled; `billing.trial_will_end`: Trial ending; `test`: Test send; `validation.completed`: Verdict; `validation.error`: Failure; `validation.failed`: Rejection; `validation.retry.exhausted`: Retries exhausted; `validation.retry.resolved`: Retry resolved; `validation.retry.scheduled`: Retry scheduled; `validation.returned`: Return. */
                 "X-Veriko-Event": components["parameters"]["WebhookEventHeader"];
-                /** @description Delivery identifier, the same one `GET /v1/webhooks/{id}/deliveries` shows. It stays stable across the retries of one delivery: use it to discard duplicates. */
+                /** @description Numeric delivery identifier, stable across its retries and visible in the delivery history. It serves to discard duplicates. */
                 "X-Veriko-Delivery-Id": components["parameters"]["WebhookDeliveryIdHeader"];
-                /** @description Send time of this attempt, in ISO 8601 UTC with a `Z` suffix. It is not signed: to discard an old delivery that someone replays, use `t` from the timestamped signature. */
+                /** @description Date and time this attempt was sent, in ISO 8601 UTC. It is not signed: against old replays, `t` from the timestamped signature prevails. */
                 "X-Veriko-Timestamp": components["parameters"]["WebhookTimestampHeader"];
+                /** @description Content type of the delivery body — `application/json; charset=utf-8`: Always JSON in UTF-8. */
+                "Content-Type": components["parameters"]["WebhookContentTypeHeader"];
+                /** @description Agent sending the delivery; by default, `Veriko-Webhook/1.0`. */
+                "User-Agent": components["parameters"]["WebhookUserAgentHeader"];
             };
             path?: never;
             cookie?: never;
@@ -15370,35 +15752,42 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Receiver temporarily saturated. The delivery is retried on the retry schedule. */
+            /** @description The receiver asks for a retry due to temporary saturation. The delivery follows the retry schedule, unless that failure disables the endpoint. */
             408: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description Receiver rate limiting. The delivery is retried on the retry schedule. */
+            /** @description The receiver is rate limiting. The delivery follows the retry schedule, unless that failure disables the endpoint. */
             429: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description Delivery accepted. Any `2xx` status counts it as received and it is not retried; the body of your response is kept truncated to 2,048 bytes in the delivery history. */
+            /** @description Delivery accepted: it is not retried and the endpoint failure streak resets. The response body is kept truncated to 2,048 characters in the history. */
             "2XX": {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description Any other `4xx` signals a misconfigured receiver, and repeating the request does not fix it: the delivery is not retried and counts as a failure. */
+            /** @description Redirect not followed: it counts as a failure and the delivery is retried on the schedule, unless that failure disables the endpoint. */
+            "3XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Any other `4xx` is not retried. It counts as a delivery failure on its first attempt towards automatic deactivation. */
             "4XX": {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description Receiver error, network down or timeout. The delivery is retried on the retry schedule. */
+            /** @description Receiver error. The delivery is retried on the schedule, unless that failure disables the endpoint. */
             "5XX": {
                 headers: {
                     [name: string]: unknown;
@@ -15411,18 +15800,22 @@ export interface operations {
         parameters: {
             query?: never;
             header: {
-                /** @description Classic delivery signature: `sha256=` followed by the HMAC-SHA256, in hexadecimal, of the body exactly as received, computed with the endpoint secret. Compare it in constant time. */
+                /** @description Classic signature: `sha256=` plus the hexadecimal HMAC-SHA256 of the exact body, with the endpoint secret. It carries no timestamp; comparison must be constant-time. */
                 "X-Webhook-Signature": components["parameters"]["WebhookSignatureHeader"];
-                /** @description Delivery signature that includes the attempt time: `t=<Unix seconds>,v1=<hex>`, where `v1` is the HMAC-SHA256 of `<t>.<body>` with the endpoint secret. Each retry carries its own `t`; the recommended tolerance window is 5 minutes against `t`, not against the `timestamp` field of the body. */
+                /** @description Signature with the attempt time: `t=<unix_seconds>,v1=<hex>`, where `t` is the attempt time in Unix seconds and `v1` is the HMAC-SHA256 of `<t>.<body>` (the time, a dot and the body) with the endpoint secret. Each retry carries its own `t`; the recommended tolerance is 5 minutes against `t`. */
                 "X-Webhook-Signature-Timestamped": components["parameters"]["WebhookSignatureTimestampedHeader"];
-                /** @description Only during the 24 hours after the secret is regenerated: the same timestamped signature, with the same `t`, computed with the previous secret. It lets the receiver keep verifying deliveries while it adopts the new secret; outside that window it is not sent. */
+                /** @description Only during the grace period after the secret is regenerated, 24 hours by default: the same timestamped signature with the same `t`, computed with the previous secret. Outside the grace period it is not sent. */
                 "X-Webhook-Signature-Old"?: components["parameters"]["WebhookSignatureOldHeader"];
-                /** @description Event type that originated the delivery, for example `validation.completed`. It is the same value as the `event` field of the body. */
+                /** @description Event type of the delivery; it matches the `event` field of the body — `billing.invoice_upcoming`: Invoice upcoming; `billing.payment_failed`: Charge failed; `billing.payment_succeeded`: Charge succeeded; `billing.subscription_canceled`: Subscription canceled; `billing.trial_will_end`: Trial ending; `test`: Test send; `validation.completed`: Verdict; `validation.error`: Failure; `validation.failed`: Rejection; `validation.retry.exhausted`: Retries exhausted; `validation.retry.resolved`: Retry resolved; `validation.retry.scheduled`: Retry scheduled; `validation.returned`: Return. */
                 "X-Veriko-Event": components["parameters"]["WebhookEventHeader"];
-                /** @description Delivery identifier, the same one `GET /v1/webhooks/{id}/deliveries` shows. It stays stable across the retries of one delivery: use it to discard duplicates. */
+                /** @description Numeric delivery identifier, stable across its retries and visible in the delivery history. It serves to discard duplicates. */
                 "X-Veriko-Delivery-Id": components["parameters"]["WebhookDeliveryIdHeader"];
-                /** @description Send time of this attempt, in ISO 8601 UTC with a `Z` suffix. It is not signed: to discard an old delivery that someone replays, use `t` from the timestamped signature. */
+                /** @description Date and time this attempt was sent, in ISO 8601 UTC. It is not signed: against old replays, `t` from the timestamped signature prevails. */
                 "X-Veriko-Timestamp": components["parameters"]["WebhookTimestampHeader"];
+                /** @description Content type of the delivery body — `application/json; charset=utf-8`: Always JSON in UTF-8. */
+                "Content-Type": components["parameters"]["WebhookContentTypeHeader"];
+                /** @description Agent sending the delivery; by default, `Veriko-Webhook/1.0`. */
+                "User-Agent": components["parameters"]["WebhookUserAgentHeader"];
             };
             path?: never;
             cookie?: never;
@@ -15447,35 +15840,42 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Receiver temporarily saturated. The delivery is retried on the retry schedule. */
+            /** @description The receiver asks for a retry due to temporary saturation. The delivery follows the retry schedule, unless that failure disables the endpoint. */
             408: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description Receiver rate limiting. The delivery is retried on the retry schedule. */
+            /** @description The receiver is rate limiting. The delivery follows the retry schedule, unless that failure disables the endpoint. */
             429: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description Delivery accepted. Any `2xx` status counts it as received and it is not retried; the body of your response is kept truncated to 2,048 bytes in the delivery history. */
+            /** @description Delivery accepted: it is not retried and the endpoint failure streak resets. The response body is kept truncated to 2,048 characters in the history. */
             "2XX": {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description Any other `4xx` signals a misconfigured receiver, and repeating the request does not fix it: the delivery is not retried and counts as a failure. */
+            /** @description Redirect not followed: it counts as a failure and the delivery is retried on the schedule, unless that failure disables the endpoint. */
+            "3XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Any other `4xx` is not retried. It counts as a delivery failure on its first attempt towards automatic deactivation. */
             "4XX": {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description Receiver error, network down or timeout. The delivery is retried on the retry schedule. */
+            /** @description Receiver error. The delivery is retried on the schedule, unless that failure disables the endpoint. */
             "5XX": {
                 headers: {
                     [name: string]: unknown;
@@ -15488,18 +15888,22 @@ export interface operations {
         parameters: {
             query?: never;
             header: {
-                /** @description Classic delivery signature: `sha256=` followed by the HMAC-SHA256, in hexadecimal, of the body exactly as received, computed with the endpoint secret. Compare it in constant time. */
+                /** @description Classic signature: `sha256=` plus the hexadecimal HMAC-SHA256 of the exact body, with the endpoint secret. It carries no timestamp; comparison must be constant-time. */
                 "X-Webhook-Signature": components["parameters"]["WebhookSignatureHeader"];
-                /** @description Delivery signature that includes the attempt time: `t=<Unix seconds>,v1=<hex>`, where `v1` is the HMAC-SHA256 of `<t>.<body>` with the endpoint secret. Each retry carries its own `t`; the recommended tolerance window is 5 minutes against `t`, not against the `timestamp` field of the body. */
+                /** @description Signature with the attempt time: `t=<unix_seconds>,v1=<hex>`, where `t` is the attempt time in Unix seconds and `v1` is the HMAC-SHA256 of `<t>.<body>` (the time, a dot and the body) with the endpoint secret. Each retry carries its own `t`; the recommended tolerance is 5 minutes against `t`. */
                 "X-Webhook-Signature-Timestamped": components["parameters"]["WebhookSignatureTimestampedHeader"];
-                /** @description Only during the 24 hours after the secret is regenerated: the same timestamped signature, with the same `t`, computed with the previous secret. It lets the receiver keep verifying deliveries while it adopts the new secret; outside that window it is not sent. */
+                /** @description Only during the grace period after the secret is regenerated, 24 hours by default: the same timestamped signature with the same `t`, computed with the previous secret. Outside the grace period it is not sent. */
                 "X-Webhook-Signature-Old"?: components["parameters"]["WebhookSignatureOldHeader"];
-                /** @description Event type that originated the delivery, for example `validation.completed`. It is the same value as the `event` field of the body. */
+                /** @description Event type of the delivery; it matches the `event` field of the body — `billing.invoice_upcoming`: Invoice upcoming; `billing.payment_failed`: Charge failed; `billing.payment_succeeded`: Charge succeeded; `billing.subscription_canceled`: Subscription canceled; `billing.trial_will_end`: Trial ending; `test`: Test send; `validation.completed`: Verdict; `validation.error`: Failure; `validation.failed`: Rejection; `validation.retry.exhausted`: Retries exhausted; `validation.retry.resolved`: Retry resolved; `validation.retry.scheduled`: Retry scheduled; `validation.returned`: Return. */
                 "X-Veriko-Event": components["parameters"]["WebhookEventHeader"];
-                /** @description Delivery identifier, the same one `GET /v1/webhooks/{id}/deliveries` shows. It stays stable across the retries of one delivery: use it to discard duplicates. */
+                /** @description Numeric delivery identifier, stable across its retries and visible in the delivery history. It serves to discard duplicates. */
                 "X-Veriko-Delivery-Id": components["parameters"]["WebhookDeliveryIdHeader"];
-                /** @description Send time of this attempt, in ISO 8601 UTC with a `Z` suffix. It is not signed: to discard an old delivery that someone replays, use `t` from the timestamped signature. */
+                /** @description Date and time this attempt was sent, in ISO 8601 UTC. It is not signed: against old replays, `t` from the timestamped signature prevails. */
                 "X-Veriko-Timestamp": components["parameters"]["WebhookTimestampHeader"];
+                /** @description Content type of the delivery body — `application/json; charset=utf-8`: Always JSON in UTF-8. */
+                "Content-Type": components["parameters"]["WebhookContentTypeHeader"];
+                /** @description Agent sending the delivery; by default, `Veriko-Webhook/1.0`. */
+                "User-Agent": components["parameters"]["WebhookUserAgentHeader"];
             };
             path?: never;
             cookie?: never;
@@ -15524,35 +15928,42 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Receiver temporarily saturated. The delivery is retried on the retry schedule. */
+            /** @description The receiver asks for a retry due to temporary saturation. The delivery follows the retry schedule, unless that failure disables the endpoint. */
             408: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description Receiver rate limiting. The delivery is retried on the retry schedule. */
+            /** @description The receiver is rate limiting. The delivery follows the retry schedule, unless that failure disables the endpoint. */
             429: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description Delivery accepted. Any `2xx` status counts it as received and it is not retried; the body of your response is kept truncated to 2,048 bytes in the delivery history. */
+            /** @description Delivery accepted: it is not retried and the endpoint failure streak resets. The response body is kept truncated to 2,048 characters in the history. */
             "2XX": {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description Any other `4xx` signals a misconfigured receiver, and repeating the request does not fix it: the delivery is not retried and counts as a failure. */
+            /** @description Redirect not followed: it counts as a failure and the delivery is retried on the schedule, unless that failure disables the endpoint. */
+            "3XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Any other `4xx` is not retried. It counts as a delivery failure on its first attempt towards automatic deactivation. */
             "4XX": {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description Receiver error, network down or timeout. The delivery is retried on the retry schedule. */
+            /** @description Receiver error. The delivery is retried on the schedule, unless that failure disables the endpoint. */
             "5XX": {
                 headers: {
                     [name: string]: unknown;
@@ -15565,18 +15976,22 @@ export interface operations {
         parameters: {
             query?: never;
             header: {
-                /** @description Classic delivery signature: `sha256=` followed by the HMAC-SHA256, in hexadecimal, of the body exactly as received, computed with the endpoint secret. Compare it in constant time. */
+                /** @description Classic signature: `sha256=` plus the hexadecimal HMAC-SHA256 of the exact body, with the endpoint secret. It carries no timestamp; comparison must be constant-time. */
                 "X-Webhook-Signature": components["parameters"]["WebhookSignatureHeader"];
-                /** @description Delivery signature that includes the attempt time: `t=<Unix seconds>,v1=<hex>`, where `v1` is the HMAC-SHA256 of `<t>.<body>` with the endpoint secret. Each retry carries its own `t`; the recommended tolerance window is 5 minutes against `t`, not against the `timestamp` field of the body. */
+                /** @description Signature with the attempt time: `t=<unix_seconds>,v1=<hex>`, where `t` is the attempt time in Unix seconds and `v1` is the HMAC-SHA256 of `<t>.<body>` (the time, a dot and the body) with the endpoint secret. Each retry carries its own `t`; the recommended tolerance is 5 minutes against `t`. */
                 "X-Webhook-Signature-Timestamped": components["parameters"]["WebhookSignatureTimestampedHeader"];
-                /** @description Only during the 24 hours after the secret is regenerated: the same timestamped signature, with the same `t`, computed with the previous secret. It lets the receiver keep verifying deliveries while it adopts the new secret; outside that window it is not sent. */
+                /** @description Only during the grace period after the secret is regenerated, 24 hours by default: the same timestamped signature with the same `t`, computed with the previous secret. Outside the grace period it is not sent. */
                 "X-Webhook-Signature-Old"?: components["parameters"]["WebhookSignatureOldHeader"];
-                /** @description Event type that originated the delivery, for example `validation.completed`. It is the same value as the `event` field of the body. */
+                /** @description Event type of the delivery; it matches the `event` field of the body — `billing.invoice_upcoming`: Invoice upcoming; `billing.payment_failed`: Charge failed; `billing.payment_succeeded`: Charge succeeded; `billing.subscription_canceled`: Subscription canceled; `billing.trial_will_end`: Trial ending; `test`: Test send; `validation.completed`: Verdict; `validation.error`: Failure; `validation.failed`: Rejection; `validation.retry.exhausted`: Retries exhausted; `validation.retry.resolved`: Retry resolved; `validation.retry.scheduled`: Retry scheduled; `validation.returned`: Return. */
                 "X-Veriko-Event": components["parameters"]["WebhookEventHeader"];
-                /** @description Delivery identifier, the same one `GET /v1/webhooks/{id}/deliveries` shows. It stays stable across the retries of one delivery: use it to discard duplicates. */
+                /** @description Numeric delivery identifier, stable across its retries and visible in the delivery history. It serves to discard duplicates. */
                 "X-Veriko-Delivery-Id": components["parameters"]["WebhookDeliveryIdHeader"];
-                /** @description Send time of this attempt, in ISO 8601 UTC with a `Z` suffix. It is not signed: to discard an old delivery that someone replays, use `t` from the timestamped signature. */
+                /** @description Date and time this attempt was sent, in ISO 8601 UTC. It is not signed: against old replays, `t` from the timestamped signature prevails. */
                 "X-Veriko-Timestamp": components["parameters"]["WebhookTimestampHeader"];
+                /** @description Content type of the delivery body — `application/json; charset=utf-8`: Always JSON in UTF-8. */
+                "Content-Type": components["parameters"]["WebhookContentTypeHeader"];
+                /** @description Agent sending the delivery; by default, `Veriko-Webhook/1.0`. */
+                "User-Agent": components["parameters"]["WebhookUserAgentHeader"];
             };
             path?: never;
             cookie?: never;
@@ -15601,35 +16016,42 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Receiver temporarily saturated. The delivery is retried on the retry schedule. */
+            /** @description The receiver asks for a retry due to temporary saturation. The delivery follows the retry schedule, unless that failure disables the endpoint. */
             408: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description Receiver rate limiting. The delivery is retried on the retry schedule. */
+            /** @description The receiver is rate limiting. The delivery follows the retry schedule, unless that failure disables the endpoint. */
             429: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description Delivery accepted. Any `2xx` status counts it as received and it is not retried; the body of your response is kept truncated to 2,048 bytes in the delivery history. */
+            /** @description Delivery accepted: it is not retried and the endpoint failure streak resets. The response body is kept truncated to 2,048 characters in the history. */
             "2XX": {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description Any other `4xx` signals a misconfigured receiver, and repeating the request does not fix it: the delivery is not retried and counts as a failure. */
+            /** @description Redirect not followed: it counts as a failure and the delivery is retried on the schedule, unless that failure disables the endpoint. */
+            "3XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Any other `4xx` is not retried. It counts as a delivery failure on its first attempt towards automatic deactivation. */
             "4XX": {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description Receiver error, network down or timeout. The delivery is retried on the retry schedule. */
+            /** @description Receiver error. The delivery is retried on the schedule, unless that failure disables the endpoint. */
             "5XX": {
                 headers: {
                     [name: string]: unknown;
@@ -15642,18 +16064,22 @@ export interface operations {
         parameters: {
             query?: never;
             header: {
-                /** @description Classic delivery signature: `sha256=` followed by the HMAC-SHA256, in hexadecimal, of the body exactly as received, computed with the endpoint secret. Compare it in constant time. */
+                /** @description Classic signature: `sha256=` plus the hexadecimal HMAC-SHA256 of the exact body, with the endpoint secret. It carries no timestamp; comparison must be constant-time. */
                 "X-Webhook-Signature": components["parameters"]["WebhookSignatureHeader"];
-                /** @description Delivery signature that includes the attempt time: `t=<Unix seconds>,v1=<hex>`, where `v1` is the HMAC-SHA256 of `<t>.<body>` with the endpoint secret. Each retry carries its own `t`; the recommended tolerance window is 5 minutes against `t`, not against the `timestamp` field of the body. */
+                /** @description Signature with the attempt time: `t=<unix_seconds>,v1=<hex>`, where `t` is the attempt time in Unix seconds and `v1` is the HMAC-SHA256 of `<t>.<body>` (the time, a dot and the body) with the endpoint secret. Each retry carries its own `t`; the recommended tolerance is 5 minutes against `t`. */
                 "X-Webhook-Signature-Timestamped": components["parameters"]["WebhookSignatureTimestampedHeader"];
-                /** @description Only during the 24 hours after the secret is regenerated: the same timestamped signature, with the same `t`, computed with the previous secret. It lets the receiver keep verifying deliveries while it adopts the new secret; outside that window it is not sent. */
+                /** @description Only during the grace period after the secret is regenerated, 24 hours by default: the same timestamped signature with the same `t`, computed with the previous secret. Outside the grace period it is not sent. */
                 "X-Webhook-Signature-Old"?: components["parameters"]["WebhookSignatureOldHeader"];
-                /** @description Event type that originated the delivery, for example `validation.completed`. It is the same value as the `event` field of the body. */
+                /** @description Event type of the delivery; it matches the `event` field of the body — `billing.invoice_upcoming`: Invoice upcoming; `billing.payment_failed`: Charge failed; `billing.payment_succeeded`: Charge succeeded; `billing.subscription_canceled`: Subscription canceled; `billing.trial_will_end`: Trial ending; `test`: Test send; `validation.completed`: Verdict; `validation.error`: Failure; `validation.failed`: Rejection; `validation.retry.exhausted`: Retries exhausted; `validation.retry.resolved`: Retry resolved; `validation.retry.scheduled`: Retry scheduled; `validation.returned`: Return. */
                 "X-Veriko-Event": components["parameters"]["WebhookEventHeader"];
-                /** @description Delivery identifier, the same one `GET /v1/webhooks/{id}/deliveries` shows. It stays stable across the retries of one delivery: use it to discard duplicates. */
+                /** @description Numeric delivery identifier, stable across its retries and visible in the delivery history. It serves to discard duplicates. */
                 "X-Veriko-Delivery-Id": components["parameters"]["WebhookDeliveryIdHeader"];
-                /** @description Send time of this attempt, in ISO 8601 UTC with a `Z` suffix. It is not signed: to discard an old delivery that someone replays, use `t` from the timestamped signature. */
+                /** @description Date and time this attempt was sent, in ISO 8601 UTC. It is not signed: against old replays, `t` from the timestamped signature prevails. */
                 "X-Veriko-Timestamp": components["parameters"]["WebhookTimestampHeader"];
+                /** @description Content type of the delivery body — `application/json; charset=utf-8`: Always JSON in UTF-8. */
+                "Content-Type": components["parameters"]["WebhookContentTypeHeader"];
+                /** @description Agent sending the delivery; by default, `Veriko-Webhook/1.0`. */
+                "User-Agent": components["parameters"]["WebhookUserAgentHeader"];
             };
             path?: never;
             cookie?: never;
@@ -15677,15 +16103,29 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Delivery accepted. Any `2xx` status counts it as received and it is not retried; the body of your response is kept truncated to 2,048 bytes in the delivery history. */
+            /** @description Test delivery accepted: it is not retried and does not change the failure streak. The response body is kept truncated to 2,048 characters in the history. */
             "2XX": {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description Any status other than `2xx` marks the test as failed. The test is not retried; `POST /v1/webhooks/{id}/test` returns the status received in `http_status`. */
+            /** @description Redirect not followed: the test is marked failed, with no retry and no effect on automatic deactivation. */
+            "3XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Receiver error response: the test is marked failed, with no retry and no effect on automatic deactivation. */
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Receiver error: the test is marked failed, with no retry and no effect on automatic deactivation. */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
