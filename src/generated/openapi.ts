@@ -13,31 +13,15 @@ export interface paths {
         };
         /**
          * Get the current user's complete information
-         * @description Returns in a single call everything the application needs to know about
-         *     the authenticated user:
+         * @description Returns the profile, visible API key, subscription, 2FA state, permissions,
+         *     roles and notification summary for the authenticated account.
          *
-         *     - Their profile: identifier, email, name, status, timezone and
-         *       language.
-         *     - Their API key data: the prefix and the last 4 characters, never the
-         *       key.
-         *     - Their subscription, with the plan, the status and the end of the
-         *       current period.
-         *     - Two-factor authentication (2FA) state.
-         *     - Its authorization: the effective permissions as a flat list of
-         *       keys such as `validations.records.read`, whether it can enter the
-         *       administration panel and the roles it holds, each with its scope.
-         *     - The notifications summary: unread, push delivery and Telegram link.
+         *     It accepts a session and an API key. With a valid `X-View-As` pass it
+         *     responds as the account holder. If one piece cannot be read, `_warnings`
+         *     arrives with the rest of the response.
          *
-         *     The profile fields that only make sense in an interactive session — the
-         *     phone, the last sign-in — are left out and served by
-         *     `GET /v1/users/me/profile-detail`.
-         *
-         *     {% callout type="info" %}
-         *     When one of those pieces cannot be computed, the response still arrives
-         *     with the rest and adds `_warnings` naming the missing one. That is what
-         *     allows rendering an incomplete panel instead of a blank one.
-         *
-         *     {% /callout %}
+         *     Reading can switch off an unavailable 2FA method or one with no active
+         *     passkeys. A complete response is reused for up to 30 seconds.
          */
         get: operations["myProfile"];
         put?: never;
@@ -59,31 +43,34 @@ export interface paths {
         put?: never;
         /**
          * Manually validate a SPEI transfer
-         * @description Validates a SPEI transfer manually to obtain its CEP from
-         *     **Banxico**.
+         * @description Validates a SPEI transfer and obtains its CEP from **Banxico**.
          *
-         *     The following data is required:
+         *     `amount`, `tracking_key` or `numeric_reference`, and
+         *     `beneficiary_account` or `candidate_accounts` are required.
+         *     `send_date` and the banks are inferred when missing; with nothing
+         *     to resolve them from, `422`.
          *
-         *     - Date.
-         *     - Amount.
-         *     - Tracking key or numeric reference.
-         *     - Sending bank.
-         *     - Receiving bank.
-         *     - Beneficiary account or candidates.
+         *     With `?async=1` it responds `202` without preflight. Request
+         *     format errors still respond `422`; preflight rejections, such
+         *     as an unidentified bank or two accounts at the same bank,
+         *     arrive as a `failed` validation.
          *
-         *     `beneficiary_account` is required, unless `candidate_accounts` is
-         *     sent; sending both is rejected and, with no match, it responds with
-         *     an HTTP status `422`.
+         *     The verdict is collected from `GET /v1/validations/{id}`.
+         *     Without that parameter, a query taking over 45 seconds also
+         *     responds `202`.
          *
-         *     With `?async=1` it responds with an HTTP status `202`; the verdict
-         *     is collected from `GET /v1/validations/{id}`.
+         *     With `source_validation_id`, it corrects an earlier validation
+         *     that finished without confirming, without uploading the image
+         *     again.
          *
          *     {% callout type="warning" %}
-         *     Each call consumes plan quota, charged when the request is accepted.
+         *     Quota is charged when the request is admitted. A rejection before
+         *     Banxico refunds it, also with a phone account and an invalid bank
+         *     code; with candidates and no match, one unit is consumed.
          *
          *     {% /callout %}
          *
-         *     The accounting is in {% concept slug="quotas-and-plans" %}quotas and plans{% /concept %}.
+         *     See {% concept slug="quotas-and-plans" %}quotas and plans{% /concept %}.
          */
         post: operations["validateDirect"];
         delete?: never;
@@ -103,28 +90,33 @@ export interface paths {
         put?: never;
         /**
          * Validate a SPEI transfer (OCR)
-         * @description Validates a SPEI transfer from its receipt (image or PDF) and
-         *     obtains its CEP with optical character recognition (OCR) and
-         *     **Banxico**.
+         * @description Validates a SPEI transfer from its receipt, image or PDF, with OCR
+         *     and **Banxico**. The verdict can be `valid`, `not_found`,
+         *     `cep_unavailable`, `returned`, or `invalid`. A Banxico failure
+         *     responds `502` or `503`, not `200`.
          *
-         *     The final verdict can be:
+         *     The receipt travels in `image` (base64) or `image_url` (public
+         *     HTTPS); multipart is not accepted. With `?async=1` it responds
+         *     `202` without waiting for the reading.
          *
-         *     - `valid`: CEP found and validated.
-         *     - `not_found`: CEP not found.
-         *     - `cep_unavailable`: CEP unavailable.
-         *     - `returned`: Settled and returned.
-         *     - `error`: Internal error.
+         *     Invalid fields and file or download rejections still respond
+         *     `422`; those that arise when reading the receipt, such as
+         *     account or bank ones, arrive as a `failed` validation.
          *
-         *     With `?async=1` it responds with an HTTP status `202`; the verdict
-         *     is collected from `GET /v1/validations/{id}`.
+         *     Without that parameter, a query taking over 45 seconds also
+         *     responds `202`.
          *
          *     {% callout type="warning" %}
-         *     In synchronous mode, quota is charged when the request is accepted:
-         *     an invalid file consumes a validation.
+         *     Quota is charged on admission. A file rejected before being read,
+         *     or a failed download, refunds it; an unreadable or non-SPEI one
+         *     consumes it.
+         *
+         *     It is also consumed when the payment goes to a phone number
+         *     and the bank code is not valid.
          *
          *     {% /callout %}
          *
-         *     The accounting is in {% concept slug="quotas-and-plans" %}quotas and plans{% /concept %}.
+         *     See {% concept slug="quotas-and-plans" %}quotas and plans{% /concept %}.
          */
         post: operations["validateOcr"];
         delete?: never;
@@ -142,17 +134,18 @@ export interface paths {
         };
         /**
          * List validations
-         * @description Returns the paginated validation history of the authenticated account.
+         * @description Returns the paginated validation history of the active
+         *     organization, most recent first.
          *
-         *     The filters combine with each other:
-         *
-         *     - `status` accepts one status, or several separated by commas.
-         *     - `with_deleted` distinguishes active records from withdrawn ones.
-         *     - The rest narrow by mode, date, content, bank, amount, origin, reference of your own (`client_ref`) and retry cycle.
+         *     The filters combine with each other. By default, playground
+         *     validations are excluded and active and withdrawn ones are
+         *     included; `playground=1` keeps only playground ones and
+         *     `with_deleted` narrows the withdrawn ones.
          *
          *     The shape of the response is described in {% concept slug="pagination" %}pagination{% /concept %}.
          *
-         *     For the complete record of a validation, with the detailed state of its retries, there is `GET /v1/validations/{id}`.
+         *     For the complete record of a validation, with the detailed state of
+         *     its retries, there is `GET /v1/validations/{id}`.
          */
         get: operations["listValidations"];
         put?: never;
@@ -171,14 +164,19 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Get validation statistics for the account
-         * @description Returns aggregate counters for the account's validations:
+         * Get validation statistics
+         * @description Returns aggregate counters for the active organization's
+         *     validations. The response carries no `id`: it is not a record.
          *
-         *     - The top-level counters —`valid`, `not_found`, `cep_unavailable`, `returned`, `error` and `pending`— group by `banxico_status`.
-         *     - `by_status` groups by lifecycle status.
-         *     - `by_type` separates the `direct` and `ocr` modes.
+         *     - The top-level counters —`valid`, `not_found`, `cep_unavailable`,
+         *       `returned`, `error`, and `pending`— group by `banxico_status`.
          *
-         *     It accepts the same filters as `GET /v1/validations`, with one exception: `status` is admitted but does not change the counters, because each one already carries its own target.
+         *     - `by_status` groups by lifecycle state; `by_type` separates the
+         *       `direct` and `ocr` modes.
+         *
+         *     It accepts the same filters as `GET /v1/validations`; `status`
+         *     does not change the counters. By default, playground validations
+         *     are excluded and withdrawn ones are included.
          */
         get: operations["validationStats"];
         put?: never;
@@ -198,11 +196,21 @@ export interface paths {
         };
         /**
          * Export validations
-         * @description Downloads to a file the validations matching the filters. The date column is in the downloader's profile time zone and the header names it.
+         * @description Downloads the active organization's validations matching the
+         *     filters, most recent first. By default, playground validations are
+         *     excluded; active and withdrawn ones travel together unless
+         *     `with_deleted` narrows them.
          *
-         *     {% concept slug="exports-and-formats" %}The format is chosen{% /concept %} with `format`: `csv` by default, or `xlsx`.
+         *     {% concept slug="exports-and-formats" %}The format is chosen{% /concept %} with `format`: `csv` by default, or `xlsx`. Up to
+         *     100,000 rows; `limit` lowers the maximum.
          *
-         *     The export admits up to 100,000 rows, and `limit` lowers that maximum.
+         *     Columns: date in the profile time zone, named in the header;
+         *     tracking key; numeric reference; bank; beneficiary; account;
+         *     amount; CEP status; type; playground; deleted. The bank comes
+         *     from the catalog; it is empty when the text matches no bank.
+         *
+         *     The CSV can carry brand rows before the headers; the XLSX starts
+         *     at the headers.
          */
         get: operations["exportValidations"];
         put?: never;
@@ -222,20 +230,25 @@ export interface paths {
         };
         /**
          * Get a single validation
-         * @description Returns the complete record of a validation, with its verdict,
-         *     normalized data, and retry state; the path to the verdict is in {% concept slug="validation-flow" %}the
-         *     validation flow{% /concept %}.
+         * @description Returns the complete record of a validation, with verdict,
+         *     normalized data, and retries; the path to the verdict is in
+         *     {% concept slug="validation-flow" %}the validation flow{% /concept %}.
          *
-         *     A purged validation is left as a tombstone: it keeps the verdict, the
-         *     dates, and the amount, and carries `purged_at`, without `request_data`,
-         *     `ocr_result`, `banxico_result`, or files.
+         *     It reaches the active organization; with platform read permission,
+         *     any validation. A foreign or missing one responds `404`. One
+         *     withdrawn from the history also responds `200`; the detail carries
+         *     no `deleted_at` (the list does). A purged one remains as a
+         *     tombstone, with `purged_at` and no request data, extraction, or
+         *     files.
          *
          *     {% callout type="info" %}
          *     **Validations in progress:**\
-         *     In `queued` or `processing`, the response with HTTP status `200` carries\
-         *     `Retry-After` and `meta.next_poll_after_seconds`, which say when to poll\
-         *     again; with a current `ETag`, it responds with an HTTP status `304` and\
-         *     no body, as {% concept slug="conditional-caching" %}conditional caching{% /concept %} describes.
+         *     In `queued` or `processing`, the `200` response carries
+         *     `Retry-After` and `meta.next_poll_after_seconds`.
+         *
+         *     With a current `ETag` or an equivalent signature in
+         *     `If-None-Match`, it responds `304` with no body, as
+         *     {% concept slug="conditional-caching" %}conditional caching{% /concept %} describes.
          *
          *     {% /callout %}
          */
@@ -244,13 +257,21 @@ export interface paths {
         post?: never;
         /**
          * Withdraw a validation
-         * @description Withdraws a validation from the history through a soft delete.
+         * @description Withdraws a validation of the active organization. Repeating the
+         *     withdrawal on an already withdrawn one also responds `204`,
+         *     without changing its withdrawal date.
          *
-         *     The record keeps its result and can reappear in `GET /v1/validations` with the `with_deleted` filter. Only the owning account can withdraw it.
+         *     The deletion is logical, not physical: it can keep appearing in
+         *     `GET /v1/validations` with `with_deleted`, in the statistics, and
+         *     in the detail. The record, the CEP, the extracted data, and the
+         *     receipt are kept.
          *
-         *     Any pending automatic retries are canceled when the next one is due: it is not checked again and no notice is sent.
+         *     Any pending automatic retries are canceled when the next one is due:
+         *     it is not checked again and no notice is sent.
          *
-         *     The record, the CEP, the extracted data, and the receipt file are kept. To delete them permanently, there is `POST /v1/validations/{id}/purge/prepare`, followed by `POST /v1/validations/{id}/purge/execute`.
+         *     To delete them permanently, there is
+         *     `POST /v1/validations/{id}/purge/prepare`, followed by
+         *     `POST /v1/validations/{id}/purge/execute`.
          */
         delete: operations["deleteValidation"];
         options?: never;
@@ -267,11 +288,17 @@ export interface paths {
         };
         /**
          * Download the official CEP
-         * @description Downloads {% concept slug="cep-concept" %}the Electronic Payment Receipt (CEP) issued by Banxico{% /concept %} for a validation with a `valid` verdict, or `returned` when the CEP was downloaded before the return was known.
+         * @description Downloads the stored {% concept slug="cep-concept" %}Electronic
+         *     Payment Receipt (CEP){% /concept %} of a `valid` validation, or a
+         *     `returned` one with a previous CEP. It is not regenerated and
+         *     Banxico is not queried.
          *
-         *     The default format is `xml`; `format=pdf` requests the document as a PDF.
+         *     The default format is `xml`; `format=pdf` delivers the PDF. It
+         *     reaches the active organization and, with platform read permission,
+         *     any validation. A purged one responds `410` (`validation_purged`).
          *
-         *     If the receipt, or the requested format, is not available, it responds with an HTTP status `404` (with `cep_not_available` in the body).
+         *     With no receipt or no requested format, it responds with an HTTP
+         *     status `404` (with `cep_not_available` in the body).
          */
         get: operations["downloadCep"];
         put?: never;
@@ -292,15 +319,19 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Send the CEP to Telegram
-         * @description Starts delivery of the CEP as a PDF to the Telegram chat linked to the owning account.
+         * Send the CEP to the linked Telegram chat
+         * @description Queues delivery of the CEP as a PDF to the caller's linked Telegram
+         *     chat, for a validation in the active organization. An HTTP status
+         *     `202` confirms queueing, not delivery.
          *
-         *     An HTTP status `202` (with `queued: true` in the body) confirms that delivery is pending, not that it completed.
+         *     It requires a `valid` or `returned` verdict with the stored PDF,
+         *     and a live linked chat: with no document or no link it responds
+         *     `409` (`cep_not_available` or `telegram_not_linked`).
          *
-         *     It requires an available receipt and a linked Telegram account:
-         *
-         *     - Without the document, it responds with an HTTP status `409` (with `cep_not_available` in the body).
-         *     - Without the link, it responds with an HTTP status `409` (with `telegram_not_linked` in the body).
+         *     On execution it is checked again: if the link was revoked or the
+         *     CEP is gone, nothing is sent. The request's organization is used,
+         *     and still being a member of it is required. A purged validation
+         *     responds `410`.
          */
         post: operations["sendCepToTelegram"];
         delete?: never;
@@ -318,15 +349,19 @@ export interface paths {
         };
         /**
          * Get the receipt image
-         * @description Returns the receipt kept for an OCR validation, with private caching:
+         * @description Returns the receipt kept for an OCR validation, with private
+         *     caching. It reaches the active organization; with platform read
+         *     permission, any validation. A foreign or missing one responds
+         *     `404`.
          *
          *     - Image: delivered with `inline` disposition.
-         *     - PDF: always delivered as an attachment (`attachment`) and with `Content-Security-Policy: sandbox`,
-         *       so a browser does not open it within the same origin.
+         *     - PDF: always delivered as an attachment (`attachment`) and with
+         *       `Content-Security-Policy: sandbox`.
          *
-         *     If the validation has no image available, it responds with an HTTP status `404` (with `image_not_available` in the body).
-         *
-         *     If the validation was created with `retain_image=false`, it responds with an HTTP status `410` (with `image_not_retained` in the body); if it was purged, with an HTTP status `410` (with `validation_purged` in the body). A `410` is not resolved by retrying: the file does not exist.
+         *     With no image available it responds `404` (`image_not_available`).
+         *     With `retain_image=false`, or when purged, it responds `410`
+         *     (`image_not_retained` or `validation_purged`); retrying does not
+         *     resolve it.
          */
         get: operations["getValidationImage"];
         put?: never;
@@ -346,11 +381,16 @@ export interface paths {
         };
         /**
          * List retry attempts
-         * @description Returns the chronological history of a validation's automatic retries.
+         * @description Returns the complete, unpaginated list of automatic retry attempts
+         *     for a validation in the active organization, ordered by ascending
+         *     `attempt_number`. With no attempts, `data` is `[]`.
          *
-         *     Each entry identifies the attempt, its timestamps, the statuses before and after, and the error when there was one.
+         *     Each entry carries its timestamps, the statuses before and after,
+         *     the duration, and the error when there was one. A purged validation
+         *     responds `410` (`validation_purged`).
          *
-         *     The criteria that trigger these attempts are described in {% concept slug="retry-policy" %}the retry policy{% /concept %}.
+         *     The criteria that trigger these attempts are in
+         *     {% concept slug="retry-policy" %}the retry policy{% /concept %}.
          */
         get: operations["listValidationRetryAttempts"];
         put?: never;
@@ -371,23 +411,26 @@ export interface paths {
         get?: never;
         /**
          * Configure retry policy
-         * @description Activates an automatic retry policy for a validation with a `not_found`, `cep_unavailable` or `error` verdict.
+         * @description Activates or reconfigures the **automatic retries** of a
+         *     `not_found`, `cep_unavailable`, or `error` validation in the active
+         *     organization, with no quota consumed. The first retry is scheduled
+         *     `interval_seconds` later.
          *
-         *     Verdicts of that kind can appear while the operation has NOT yet been processed by Banxico, so the system can re-validate the transfer automatically after a set period.
+         *     It does not admit bulk imports or an age over seven days; an already
+         *     resolved cycle responds `retry_not_applicable`. `enabled=false` is
+         *     rejected: to stop a cycle, `POST /v1/validations/{id}/cancel-retries`
+         *     is used. A withdrawn validation is admitted and responds `200`, but
+         *     when the attempt comes due it is cancelled without checking or
+         *     notifying. On activation, the `validation.retry.scheduled` webhook
+         *     is emitted and the caller is notified.
          *
-         *     {% callout type="warning" %}
-         *     **Not admitted in three cases:**\
-         *     — Validations that arrived through a bulk import.\
-         *     — Validations already resolved.\
-         *     — Validations more than seven days old.
-         *
-         *     {% /callout %}
-         *
-         *     A retry cycle can return `terminal_state="exhausted"` when the configured maximum number of retries is reached. It can also return `terminal_state="cancelled"` when the user cancels the validation's retries manually.
-         *
-         *     In both cases the cycle can be reactivated up to three times; past that cap, the request is rejected with `422 reactivation_cap_exceeded`. Changing the policy of a cycle that is still active also counts as a reactivation. The new cycle counts `attempts_completed` from zero and keeps the attempt history.
-         *
-         *     The full state of a validation is obtained with `GET /v1/validations/{id}`, and the caps are described in {% concept slug="retry-policy" %}the retry policy{% /concept %}.
+         *     Reconfiguring an active cycle, or reactivating an exhausted or
+         *     cancelled one, opens a new cycle and consumes one reactivation, up
+         *     to three; with all three consumed it responds `422`
+         *     (`reactivation_cap_exceeded`), also with an active cycle.
+         *     `attempt_number` continues across cycles; `attempts_completed` and
+         *     `banxico_retry_max` count per cycle. Organization caps can also
+         *     reject with `422`.
          */
         put: operations["updateValidationRetryPolicy"];
         post?: never;
@@ -408,11 +451,17 @@ export interface paths {
         put?: never;
         /**
          * Cancel pending retries
-         * @description Cancels the active **automatic retry** cycle of a validation and returns `terminal_state="cancelled"`.
+         * @description Cancels the active **automatic retry** cycle of a validation in the
+         *     active organization, even one withdrawn from the history, with no
+         *     quota consumed. It returns `terminal_state="cancelled"`.
          *
-         *     If the cycle is no longer active, it responds with an HTTP status `422` (with `retry_not_active` in the body).
+         *     With no active cycle —never configured, resolved, exhausted, or
+         *     already cancelled— it responds with an HTTP status `422` (with
+         *     `retry_not_active` in the body). Repeating with the same
+         *     `Idempotency-Key` replays the stored response.
          *
-         *     The optional `Idempotency-Key` header allows repeating the same request without duplicating the cancellation.
+         *     A purged validation responds `410` (`validation_purged`); a foreign
+         *     or missing one, `404` (`not_found`).
          */
         post: operations["cancelValidationRetries"];
         delete?: never;
@@ -432,36 +481,20 @@ export interface paths {
         put?: never;
         /**
          * Query the payment status of a validation again
-         * @description Queries Banxico again for the payment status of a `valid` validation and, if it reports the payment as returned, moves it to `returned`.
+         * @description Queries **Banxico** again, synchronously, for the payment status of
+         *     a `valid` validation in the active organization, with no quota
+         *     consumed and no new CEP downloaded.
          *
-         *     A `valid` verdict is a snapshot of the moment of the query: the CEP proves that the transfer settled, not that the money stayed in the beneficiary's account, and the receiving institution can return it hours or days later. This operation makes only that query, with the data the validation already stored:
+         *     If Banxico reports `devuelto` or `en_proceso_devolucion`, it moves
+         *     to `returned`, keeps the CEP, and emits `validation.returned`.
+         *     Already `returned`, it responds without querying, with
+         *     `meta.recheck.checked_at` set to `null`.
          *
-         *     - It uses no AI and does not download another CEP.
-         *     - **It consumes no quota** and does not count as a new validation.
-         *     - It stores Banxico's answer in `banxico_result._payment_status`.
-         *     - With the status `devuelto` or `en_proceso_devolucion`, it changes `status` and `banxico_status` to `returned`, keeps the CEP, and emits the `validation.returned` webhook.
-         *
-         *     What it accepts:
-         *
-         *     - `valid` created at most 72 hours ago: it is queried. Past that period it responds with an HTTP status `422` (with `recheck_window_expired` in the body).
-         *     - `returned`: it responds with its current state without querying Banxico, with `meta.recheck.checked_at` set to `null`.
-         *     - Any other status: it responds with an HTTP status `422` (with `recheck_not_eligible` in the body).
-         *
-         *     Each validation accepts one query every 10 minutes. If it is repeated sooner, it responds with an HTTP status `429` (with `recheck_rate_limited` in the body) and the `Retry-After` header gives the seconds left. That cap adds to the API key ones.
-         *
-         *     The response is the same validation that `GET /v1/validations/{id}` returns, with the result of the check in `meta.recheck`:
-         *
-         *     - `checked_at`: Date and time of the query to Banxico, in ISO 8601 UTC. `null` when nothing was queried because the validation was already `returned`.
-         *     - `changed`: `true` when this query moved the validation from `valid` to `returned`.
-         *     - `previous_status`: Banxico verdict before the query, `valid` or `returned`.
-         *
-         *     {% callout type="info" %}
-         *     **If Banxico does not respond:**\
-         *     When Banxico does not return a readable status, it responds with an HTTP status `503` (with `recheck_unavailable` in the body) and the validation keeps its interval: it can be retried right away. A `503` says nothing about the transfer.
-         *
-         *     {% /callout %}
-         *
-         *     The meaning of `valid` and `returned` is in {% concept slug="cep-concept" %}the CEP and its verdicts{% /concept %}, and event delivery in {% concept slug="webhooks-architecture" %}the webhooks architecture{% /concept %}.
+         *     It admits a non-test `valid` up to 72 hours old by default, one query
+         *     every 10 minutes by default. Outside the window, `meta.window_hours`
+         *     gives the current one; within the interval, `Retry-After` gives the
+         *     seconds left. Outside that it responds `422` or `429`; with no
+         *     readable status, `503` and it can be retried right away.
          */
         post: operations["recheckValidation"];
         delete?: never;
@@ -481,29 +514,27 @@ export interface paths {
         put?: never;
         /**
          * Prepare the permanent deletion of a validation
-         * @description Describes what the permanent deletion of one of your own validations would delete and issues the token with which `POST /v1/validations/{id}/purge/execute` confirms it. It changes nothing: the validation and its files stay as they were.
+         * @description Describes what deleting a validation in the active
+         *     organization would remove and issues the token confirming it in
+         *     `POST /v1/validations/{id}/purge/execute`. It changes nothing.
          *
-         *     `DELETE /v1/validations/{id}` only removes the validation from the history; the record, the CEP, the extracted data, and the receipt file keep existing. The permanent deletion, in two steps, eliminates them.
+         *     It only admits a terminal status, including one withdrawn from the
+         *     history: in progress it responds `409`
+         *     (`purge_validation_in_progress`) and purged `410`
+         *     (`validation_purged`).
          *
-         *     The response includes:
-         *
-         *     - `confirmation_token`: Single-use token, bound to the account and to this validation, that expires in `expires_in` seconds.
-         *     - `will_delete`: What will be deleted: the file, the CEP, the fields with content, and the number of derived records.
-         *     - `will_keep`: The fields the tombstone the validation is left as keeps.
-         *     - `cancels_pending_retries`: `true` when there is an open retry cycle, which the deletion cancels.
-         *     - `same_image_validation_ids`: Other validations of the account with the same receipt, which are not touched.
-         *     - `irreversible`: `true` always.
-         *
-         *     Only one of your own validations in a terminal status is accepted. A validation in progress responds with an HTTP status `409` (with `purge_validation_in_progress` in the body), and one already purged, with an HTTP status `410` (with `validation_purged` in the body).
+         *     The token lasts 120 seconds, is single-use, and is bound to whoever
+         *     requested it and to this validation.
          *
          *     {% callout type="warning" %}
-         *     **The deletion is irreversible:**\
-         *     What is deleted cannot be recovered, not even from the platform. The validation is left as a tombstone and **does not refund quota**.\
-         *     Infrastructure backups are not altered: they keep a copy until the backup cycle retires it.
+         *     **The deletion is irreversible** and does not refund quota. The
+         *     validation is left as a tombstone; backups keep a copy until their
+         *     cycle retires it.
          *
          *     {% /callout %}
          *
-         *     The tombstone, what is deleted, and the limitations are in {% concept slug="data-retention" %}the retention of receipts and data{% /concept %}.
+         *     Details are in {% concept slug="data-retention" %}the retention of
+         *     receipts and data{% /concept %}.
          */
         post: operations["prepareValidationPurge"];
         delete?: never;
@@ -523,41 +554,21 @@ export interface paths {
         put?: never;
         /**
          * Execute the permanent deletion of a validation
-         * @description Permanently deletes the content of one of your own validations, with the token issued by `POST /v1/validations/{id}/purge/prepare`. It is the second step of a two-step flow: without that token nothing is deleted.
+         * @description Permanently deletes the content of a validation in the active
+         *     organization, with the token from
+         *     `POST /v1/validations/{id}/purge/prepare`. Without a valid token,
+         *     nothing is deleted.
          *
-         *     What is deleted:
+         *     The receipt, the CEP, the extracted data, and derived records with
+         *     personal data are removed; a tombstone with verdict, dates, and
+         *     amount remains. **It is irreversible and does not refund quota.**
          *
-         *     - The receipt file, image or PDF.
-         *     - The CEP, as XML and as PDF.
-         *     - `request_data`, `ocr_result`, `banxico_result`, and the normalization warnings. Of `normalized_data`, only the amount is kept.
-         *     - The derived records with personal data: retry attempts, account probes, stored `Idempotency-Key` responses, and inbox notifications.
-         *     - Its stage-trace events and its exchange summaries (internal traceability): deleted entirely, in the same transaction as the rest. After the purge, a check counts the residual trace, exchange-summary, and audit rows that still mention the validation (`residual_check`); after a correct purge, all three are 0.
-         *     - The sent body and the receiver response in the webhook deliveries of that validation, and the content of its notifications. The record of each delivery is kept.
-         *     - The bodies of the audit rows that name the validation, and the free-form context of its security events.
+         *     The status is checked before the token: in progress it responds
+         *     `409` and purged `410`. Repeating after purging responds `410`;
+         *     `GET /v1/validations/{id}` shows the tombstone with `purged_at`.
          *
-         *     The validation is left as a tombstone: it keeps `id`, `validation_type`, `status`, `banxico_status`, the dates, `processing_time_ms`, `error_code`, the amount, and `purged_at`. With that, quota, statistics, finance, and history keep adding up. **The deletion does not refund quota.**
-         *
-         *     After the deletion, `GET /v1/validations/{id}` responds with the tombstone with an HTTP status `200` and `purged_at`. The image, the CEP, the retries, and the follow-up check respond with an HTTP status `410` (with `validation_purged` in the body), and webhooks, retries, and sweeps ignore it. An open retry cycle is cancelled.
-         *
-         *     The token is verified before deleting:
-         *
-         *     - It is missing, malformed, its signature is not valid, or it expired: it responds with an HTTP status `422` with its code (`confirmation_token_missing`, `confirmation_token_malformed`, `confirmation_token_signature_invalid`, or `confirmation_token_expired`).
-         *     - It belongs to another validation, another account, or another operation: it responds with an HTTP status `422` (with `purge_token_mismatch` or `confirmation_token_operation_mismatch` in the body).
-         *     - It was already used: it responds with an HTTP status `409` (with `confirmation_token_already_used` in the body).
-         *
-         *     If the response does not arrive, `GET /v1/validations/{id}` says whether the deletion completed: a purged validation carries `purged_at`. Repeating this step on a purged validation responds with an HTTP status `410`.
-         *
-         *     {% callout type="warning" %}
-         *     **The deletion is irreversible:**\
-         *     What is deleted cannot be recovered, not even from the platform. Infrastructure backups are not altered and the global account catalog, which keeps no link to the validation, is not touched.
-         *
-         *     {% /callout %}
-         *
-         *     What is deleted, the tombstone, and the limitations are in {% concept slug="data-retention" %}the retention of receipts and data{% /concept %}.
-         *
-         *     A validation that is still in progress cannot be purged yet: it
-         *     responds with an HTTP `409` status (`purge_validation_in_progress`,
-         *     with the status in `meta.status`).
+         *     Details are in {% concept slug="data-retention" %}the retention of
+         *     receipts and data{% /concept %}.
          */
         post: operations["executeValidationPurge"];
         delete?: never;
@@ -574,14 +585,17 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Codes and list of participant banks
-         * @description Returns the current catalog of banking institutions participating in the SPEI system. The catalog is updated weekly from the official lists of the **Bank of Mexico (Banxico).**
+         * List the participating banks with their code
+         * @description Returns the current catalog of institutions participating in the SPEI system, updated weekly from the official
+         *     lists of the **Bank of Mexico (Banxico)**.
          *
-         *     The `code` identifies each banking institution participating in the SPEI system.
+         *     The `code` attribute identifies each institution. `aliases` carries its alternative names, or an empty list
+         *     when it has none.
          *
-         *     The response is cacheable: it includes the `ETag` header, which can be sent in another request as `If-None-Match`; if the catalog has not changed, it returns `304` (no body).
+         *     The response is cacheable: it includes an `ETag`, which can be sent as `If-None-Match` on another request. If
+         *     the catalog has not changed, it responds with HTTP status `304`, with no body.
          *
-         *     The `If-None-Match` comparison follows the HTTP standard (RFC 9110): it accepts a comma-separated list of signatures and the value `*`, and treats the strong signature and its weak variant (`W/"…"`) as equal. This way `304` also works when Cloudflare or the server compress the response and modify the `ETag` (for example, `W/"…"` or `"…-gzip"`). Requests without `If-None-Match` always receive the full catalog.
+         *     The comparison accepts equivalent signatures. Without `If-None-Match`, the full catalog is always returned.
          */
         get: operations["listBanks"];
         put?: never;
@@ -600,12 +614,18 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Get the bank of a card
-         * @description Resolves the issuing bank of a payment card from its [**BIN (Bank Identification Number)**](https://www.mercadopago.com.mx/blog/que-es-el-bin-de-una-tarjeta).
+         * Get the issuing bank of a card
+         * @description Resolves the issuing bank of a payment card from its [**BIN (Bank Identification
+         *     Number)**](https://www.mercadopago.com.mx/blog/que-es-el-bin-de-una-tarjeta).
          *
-         *     Accepts **6 to 16 digits**, although **only the leading 6-8 are used**. The BIN returned in the response is the prefix that matched in the lookup, along with the banking institution's information.
+         *     It accepts **6 to 16 digits** and looks up the longest matching prefix, from 8 down to 6. The response carries
+         *     the BIN that matched, never the full number sent.
          *
-         *     The returned `banxico_code` is the 5-digit code that identifies each banking institution participating in SPEI.
+         *     `banxico_code` is the SPEI code (5 digits) of the issuing bank, or `null` when it does not participate in
+         *     SPEI. An unknown BIN responds with HTTP status `404` (with `bin_not_found` in the body).
+         *
+         *     **Only the leading 6 to 8 digits should be sent:** the full number travels in the URL and can remain in
+         *     intermediary logs.
          */
         get: operations["lookupBin"];
         put?: never;
@@ -625,22 +645,24 @@ export interface paths {
         };
         /**
          * Get the calendar of SPEI non-business days for a year
-         * @description Returns the calendar of SPEI non-business days for a year, with the official provision it comes from.
+         * @description Returns the SPEI non-business-day calendar for a year, with the **Comisión Nacional Bancaria y de Valores
+         *     (CNBV)** provision published in the **Diario Oficial de la Federación (DOF)**.
          *
-         *     The response includes:
+         *     `non_business_days` carries the non-business days from Monday to Friday, in order (`YYYY-MM-DD`).
+         *     Saturdays and Sundays are also non-business days and are not repeated.
          *
-         *     - `non_business_days`: The non-business days that fall from Monday to Friday, in order and in `YYYY-MM-DD` format.
-         *     - `source`: The provision of the **Comisión Nacional Bancaria y de Valores (CNBV)** published in the **Diario Oficial de la Federación (DOF)**, with its title and publication date.
+         *     `weekend_non_business_days` carries the provision's non-business days that fall on a Saturday or a Sunday,
+         *     in order (`YYYY-MM-DD`); it can be empty. Only those the provision names by date go there, to tell them
+         *     apart from any other weekend.
          *
-         *     Saturdays and Sundays are also non-business days, always, and are not repeated in `non_business_days`.
+         *     The business day changes at 18:00, Mexico central time. The query
+         *     does not consume validation quota.
          *
-         *     The calendar determines the operation day of a transfer. SPEI operates every day, but the business day changes at 18:00 (Mexico central time): what is sent from that hour on, on a Saturday, on a Sunday, or on a non-business day operates on the next business day. That day is the `operationDate` of `banxico_result`, and it can differ from the sending date.
+         *     A year without a calendar responds `404` (`spei_calendar_year_not_covered`); `meta.covered_years` lists the
+         *     available years.
          *
-         *     The request does not consume validation quota. A year without a calendar responds with an HTTP status `404` (with `spei_calendar_year_not_covered` in the body), and `meta.covered_years` lists the available years. The calendar of each year is added when the CNBV publishes its provision, normally in December of the previous year.
-         *
-         *     The response is cacheable: it includes the `ETag` header, which can be sent in another request as `If-None-Match`; if the calendar has not changed, it returns an HTTP status `304` (no body).
-         *
-         *     The difference between the sending date and the operation date is in {% concept slug="timezone-handling" %}dates and time zone{% /concept %}.
+         *     It is cacheable with `ETag` and `If-None-Match`, including equivalent signatures: if it has not changed, it
+         *     responds `304`, with no body.
          */
         get: operations["getSpeiCalendar"];
         put?: never;
@@ -1014,16 +1036,23 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Export API usage
-         * @description Downloads the authenticated user's API activity log.
+         * Export the activity log as CSV or XLSX
+         * @description Downloads the authenticated account's API key request log, newest
+         *     first, as CSV or XLSX based on `format`.
          *
-         *     The format is chosen with `format` (`csv` by default, or `xlsx`), and the
-         *     range is bounded by `from` and `to` as full days in the authenticated
-         *     user's time zone. The date column is in the downloader's profile time zone and the header names it.
+         *     Columns: date in the profile time zone (the header names it),
+         *     method, endpoint, HTTP status, time in milliseconds, and
+         *     Playground (Yes or No). The CSV starts with document data
+         *     rows and a blank row before the header; the XLSX starts at the
+         *     header.
          *
-         *     {% callout type="note" %}
-         *     The download carries at most 100,000 rows. `limit` only serves to lower
-         *     that cap, never to raise it.
+         *     `from` and `to` bound full days in that time zone. With no range,
+         *     the whole history is exported up to the row cap.
+         *
+         *     {% callout type="info" %}
+         *     The download carries at most 100,000 rows, with no truncation
+         *     notice. `limit` only serves to lower that cap, never to raise it.
+         *
          *     {% /callout %}
          */
         get: operations["exportApiUsage"];
@@ -1044,13 +1073,17 @@ export interface paths {
         };
         /**
          * Get API usage metrics
-         * @description Returns the authenticated user's API usage metrics:
+         * @description Returns the authenticated account's API usage, with no `id`: it is
+         *     not a record.
          *
-         *     - API key requests today and this month.
-         *     - Quota of the plan in force.
-         *     - The 15 most recent API key requests.
-         *     - Validations consumed per month.
-         *     - Current Banxico CEP service status.
+         *     - `requests_today` and `requests_month`: API key requests for
+         *       today and this month, in the profile time zone.
+         *     - `quota`: the account's current validation quota.
+         *     - `recent_requests`: the `15` most recent API key requests.
+         *
+         *     `usage_history` carries the validations consumed per quota period
+         *     and `banxico_status`, the Banxico CEP service status over the last
+         *     hour.
          */
         get: operations["getApiUsage"];
         put?: never;
@@ -1070,9 +1103,17 @@ export interface paths {
         };
         /**
          * List API key requests
-         * @description Returns the authenticated user's API key requests, newest first, paginated server-side (`page`/`per_page`, capped at 100), with `meta.pagination` carrying the total.
+         * @description Returns the authenticated account's API key requests, newest first,
+         *     in pages of `page` and `per_page` (maximum `100`).
          *
-         *     It is the same list that feeds «Recent requests» on /api: `GET /v1/api/usage` only carries the latest 15 (`recent_requests`) for the KPIs and the quota; to walk the whole history, use this endpoint.
+         *     It includes test bench (Playground) requests, marked in
+         *     `is_playground`, and those that responded with an error.
+         *     `meta.pagination` carries the total; with no records,
+         *     `total_pages` is `0`.
+         *
+         *     Only requests authenticated with an API key are included: those
+         *     made from the console or connected apps do not appear. A page outside the range returns
+         *     an empty list.
          */
         get: operations["listApiRequests"];
         put?: never;
@@ -1092,17 +1133,14 @@ export interface paths {
         };
         /**
          * Get dashboard summary
-         * @description Returns the user's aggregate counters: the lifetime total, the current
-         *     UTC-month total, validations with verdict `valid`, the monthly count of
-         *     the `queued` and `processing` states, the average amount, and the
-         *     success rate. It also includes the active beneficiary count.
+         * @description Returns the active organization's counters: the lifetime total, the
+         *     current-month total in the organization owner's time zone, validations
+         *     with verdict `valid`, the month's pending count, the average amount,
+         *     and the success rate.
          *
-         *     `relationships.recent_validations` contains the latest validations that
-         *     have not been withdrawn. Its size is controlled by `?limit=`, from `1`
-         *     to `10`; the default is `5`.
-         *
-         *     `onboarding_milestones_completed` indicates progress through the
-         *     `/comenzar` wizard.
+         *     It includes the active beneficiary count, initial setup
+         *     progress, and, in `relationships.recent_validations`, the latest
+         *     validations that have not been withdrawn, newest first.
          */
         get: operations["getDashboardSummary"];
         put?: never;
@@ -1122,38 +1160,25 @@ export interface paths {
         };
         /**
          * Get default retry policy
-         * @description Returns the authenticated user's default
-         *     {% concept slug="retry-policy" %}retry policy{% /concept %}.
+         * @description Returns the retry policy configured on the account. It applies to
+         *     every validation without its own `retry_policy`, at
+         *     `POST /v1/validate` and `POST /v1/validate-ocr`.
          *
-         *     It is the one applied to every validation that does not carry its own
-         *     `retry_policy` in the body, at `POST /v1/validate` as well as at
-         *     `POST /v1/validate-ocr`.
-         *
-         *     An account that has never configured it receives the disabled shape:
-         *     `enabled=false`, the counters at `0` and an empty `outcomes`.
-         *
-         *     `meta.caps` contains the effective limits of the active plan, with
-         *     global values for fields without overrides. `max_retries_cap=0`
-         *     prevents enabling retries.
+         *     With no saved policy, the response is the disabled shape:
+         *     `enabled=false`, counters at `0` and empty `outcomes`. `meta.caps`
+         *     carries the plan's effective limits; `max_retries_cap=0` prevents
+         *     enabling it.
          */
         get: operations["getMyRetryPolicy"];
         /**
          * Set default retry policy
-         * @description Sets the authenticated user's default
-         *     {% concept slug="retry-policy" %}retry policy{% /concept %}. From the
-         *     moment it is saved, it applies to every future validation that does not
-         *     carry its own in the body.
+         * @description Sets the account's retry policy. From the moment it is saved, it
+         *     applies to every future validation without its own `retry_policy`.
          *
-         *     The check is strict: a value beyond a cap **is rejected**, not silently
-         *     trimmed. Any deviation responds with an HTTP `422` status (carrying
-         *     `retry_policy_invalid` in the body).
-         *
-         *     With `enabled=false` the other fields are ignored and the policy is
-         *     stored as disabled.
-         *
-         *     It accepts an optional
-         *     {% concept slug="idempotency" %}`Idempotency-Key`{% /concept %}, which
-         *     prevents storing the same thing twice when the network forces a retry.
+         *     The check is strict: a value beyond a cap is rejected with `422`
+         *     (`retry_policy_invalid`), without trimming it. With `enabled=false`,
+         *     the other fields are ignored and the policy stays disabled. The body
+         *     is also accepted inside `data.attributes`.
          */
         put: operations["updateMyRetryPolicy"];
         post?: never;
@@ -1172,34 +1197,12 @@ export interface paths {
         };
         /**
          * Get the Banxico service status (public view)
-         * @description Returns the current operational status of the **Banxico validation
-         *     service**, derived from periodic health checks.
+         * @description Returns the current status of the Banxico verification service, from the latest automated health check.
+         *     `status` is `operational` when queries respond normally, `degraded` when there are partial problems,
+         *     `down` when the service does not respond and `unknown` when there is no current check.
          *
-         *     The status can be:
-         *
-         *     - `operational`: All checks pass and latency is normal.
-         *     - `degraded`: Partial issues — high latency or intermittent errors. A
-         *       preventive warning that does not affect queries (for example, a
-         *       certificate close to expiry) does not produce `degraded`.
-         *     - `down`: The service is unreachable for now.
-         *     - `unknown`: There is no current health data: no check has run yet,
-         *       or the last one is more than three times `check_interval_seconds`
-         *       old because the automated check stopped running. In that case
-         *       `last_verified_at` keeps the date of that last check.
-         *
-         *     The response is cached 60 seconds on the client with `Cache-Control`,
-         *     and that window is set at deploy time. Any authenticated user can query
-         *     it, and no specific permission is required.
-         *
-         *     {% callout type="info" %}
-         *     **Synchronous validations during an outage:**\
-         *     When the status is `degraded` or `down`, synchronous validations may
-         *     respond with an HTTP `503` status (carrying
-         *     `banxico_rate_limit_exhausted` in the body). Configure
-         *     `PUT /v1/validations/{id}/retry-policy` to retry automatically once the
-         *     Banxico service is available again.
-         *
-         *     {% /callout %}
+         *     A preventive warning that does not affect queries, such as a certificate close to expiry, does not change
+         *     the status. The response is cached for 60 seconds.
          */
         get: operations["banxicoPublicStatus"];
         put?: never;
@@ -1218,28 +1221,17 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Banxico health time series (public view)
-         * @description Returns the historical operational status of the **Banxico validation
-         *     service**, bucketed by time interval for the requested metric and window.
+         * Get the Banxico verification service health time series
+         * @description Returns the health series of the **Banxico verification
+         *     service** for the requested metric and window. Buckets with no
+         *     checks do not appear in `points`.
          *
-         *     The bucket size depends on the window:
+         *     - `1h`: One-minute buckets.
+         *     - `8h`, `12h`, `24h`, and `7d`: One-hour buckets.
          *
-         *     - `1h`: per minute.
-         *     - `8h`, `12h`, `24h`, and `7d`: per hour.
-         *
-         *     It exposes the `probe_latency` and `verdict` metrics.
-         *
-         *     The response is cached 60 seconds on the client with `Cache-Control`,
-         *     and that window is set at deploy time. Any authenticated user can query
-         *     it, and no specific permission is required.
-         *
-         *     {% callout type="info" %}
-         *     **Out-of-range values:**\
-         *     A `metric` or `window` outside the allowed values does NOT cause an HTTP
-         *     `422` status: the request silently falls back to the defaults
-         *     (`probe_latency`, `24h`).
-         *
-         *     {% /callout %}
+         *     A `metric` or `window` outside the list is treated as
+         *     `probe_latency` or `24h`. The response is cached on the client
+         *     with `Cache-Control` (60 seconds by default, configurable).
          */
         get: operations["banxicoPublicTimeseries"];
         put?: never;
@@ -1541,23 +1533,22 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Public plan catalog (landing)
-         * @description Returns the plan catalog for unauthenticated surfaces (the `/pricing`
-         *     landing and embeddable widgets).
+         * List the public plan catalog
+         * @description Returns the plan catalog for unauthenticated surfaces, such as the
+         *     `/pricing` landing.
          *
-         *     The operation is public, IP rate-limited, and cached for 5 minutes. It
-         *     only includes active and public plans (`is_active = 1` and
-         *     `is_public = 1`); each carries its active `prices[]` in the current
-         *     billing mode and active bilingual `features[]`.
+         *     The operation is public, IP rate-limited, and cached for 5 minutes.
+         *     It only includes active and public plans; each carries its active
+         *     `prices[]` in the current billing mode and active bilingual
+         *     `features[]`.
          *
          *     Not every plan is sold in every interval: a plan with no annual price
-         *     carries no `billing_interval: year` rows. Offer only the combinations
-         *     that appear in `prices[]`.
+         *     carries no `billing_interval: year` rows.
          *
          *     {% callout type="info" %}
          *     The response does not expose `stripe_product_id`, `stripe_price_id`,
-         *     `user_count`, or internal timestamps. The server resolves the
-         *     `stripe_price_id` when creating the Checkout Session.
+         *     or `user_count`. The server resolves the price when creating the
+         *     checkout session.
          *
          *     {% /callout %}
          */
@@ -1583,10 +1574,13 @@ export interface paths {
          *
          *     The operation is public, IP rate-limited, and cached for 5 minutes.
          *
-         *     The columns (`plans`) are the same active and public plans as the
-         *     catalog, in the same order, so the comparison does not diverge from the
-         *     cards. Rows (`rows`) are bilingual dimensions; each cell is either
-         *     boolean (included / not included) or bilingual text.
+         *     The columns (`plans`) are the active and public catalog plans, in
+         *     the same order. Rows (`rows`) are bilingual dimensions; each cell is
+         *     boolean or bilingual text.
+         *
+         *     A row with no cells for the visible plans is omitted, and a column
+         *     may have no cell in a row. The response carries no `id`: the
+         *     comparison is not a record.
          */
         get: operations["getPublicPlanComparison"];
         put?: never;
@@ -1605,28 +1599,20 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Current monthly quota summary
-         * @description Returns the validation quota of the plan assigned to the authenticated
-         *     user:
+         * Get the account validation quota
+         * @description Returns the account's validation quota in the current cycle, with
+         *     no `id`: it is not a record.
          *
-         *     - The plan limit.
-         *     - The validations consumed.
-         *     - The validations remaining.
-         *     - The percentage of the limit consumed.
+         *     - `limit`, `used`, and `remaining`: cap, consumption, and balance
+         *       for the cycle.
+         *     - `used_percent` and `tone`: uncapped percentage and its alert
+         *       level.
+         *     - `percentage` and `threshold`: the same percentage capped at
+         *       `100`, and its level.
          *
-         *     The `tone` field signals the alert level by that percentage: `ok` below
-         *     70%, `warn` between 70% and 89%, and `danger` from 90% or with the quota
-         *     exhausted.
-         *
-         *     `limit` is the active plan's, returned by
-         *     [`GET /v1/billing/subscription`](/en/v1/billing/billing-get-subscription),
-         *     and the reset timestamp (`resets_at`) is the end of the quota cycle: it
-         *     matches that subscription's `current_period_end` except on an annual
-         *     plan, where quota resets every month. `next_reset_at` is an alias of
-         *     `resets_at`: both mark the end of the current quota cycle.
-         *
-         *     Rate limits — which are not quota — are returned by [`GET
-         *     /v1/usage/limits`](/en/v1/usage/get-usage-limits).
+         *     With `quota_kind=trial` the quota is the initial trial allowance
+         *     and does not replenish. `resets_at` and `next_reset_at` mark the
+         *     end of the quota window, monthly even on an annual plan.
          */
         get: operations["getUsageSummary"];
         put?: never;
@@ -1645,15 +1631,17 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Monthly usage history
-         * @description Returns the authenticated user's monthly validation usage for up to
-         *     `months` months with usage, most recent first. Months without usage
-         *     are omitted.
+         * Get monthly validation usage
+         * @description Returns the validation usage of the account's personal
+         *     organization per quota period, most recent first, with no
+         *     `id`: it is not a record.
          *
-         *     {% callout type="warning" %}
-         *     The limit shown on each row is today's, not the one that applied that
-         *     month: limit history is not retained.
-         *     {% /callout %}
+         *     Each row sums the periods that started in that month, up to
+         *     `months` months with a record; a month with no record does not
+         *     appear, and one with a record may carry `used: 0`. The month is
+         *     the period-start month in UTC. The limit on each row is today's
+         *     plan limit, not that period's nor the trial allowance under a
+         *     `trial` quota.
          */
         get: operations["getUsageHistory"];
         put?: never;
@@ -1672,12 +1660,17 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Usage breakdown by operation
-         * @description Breaks down the indicated period's usage by billable operation type
-         *     (`validation` and `sms_2fa`).
+         * Break down usage by operation
+         * @description Breaks down the usage of the account's personal organization by
+         *     billable operation in the quota periods that started in the
+         *     indicated month, with no `id`: it is not a record.
          *
-         *     The `period` parameter accepts `current` for the running month or
-         *     `YYYY-MM` for a specific month.
+         *     `validation` sums validations and `sms_2fa`, SMS codes for
+         *     2-factor authentication (2FA). A month with no record does not
+         *     appear: `operations` comes back empty; one with a record may
+         *     carry `used: 0`. The month is the period-start month in UTC,
+         *     while `current` resolves in Mexico City time. Each row's `limit`
+         *     is today's plan limit, also under a trial quota (`trial`).
          */
         get: operations["getUsageBreakdown"];
         put?: never;
@@ -1696,33 +1689,18 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * User-visible rate limits
-         * @description Returns the rate limits that apply to the authenticated user, by
-         *     context.
+         * Get the account rate limits
+         * @description Returns the rate limits in effect for the account, by context,
+         *     with no `id`: it is not a record.
          *
-         *     The contexts do not carry the same limits. `api` limits authenticated
-         *     requests per key and per minute, with the value of the account plan
-         *     (`key_per_minute`), and adds a per-IP ceiling (`ip_ceiling_per_minute`);
-         *     requests without a key are limited per IP (`ip_per_minute`). A
-         *     credential that is not the account key, such as the token of a
-         *     connected app, also has its own cap (`credential_per_minute`). `webhooks`
-         *     sets the deliveries per minute the account may send to a single
-         *     destination host, per its plan (`host_per_minute`), and the cap for all
-         *     customers together on that host (`host_global_per_minute`). `login`
-         *     limits per IP and per email, each one per minute and per hour.
+         *     - `api`: requests per minute by credential and origin.
+         *     - `webhooks`: deliveries per minute to a single destination
+         *       host.
+         *     - `login`: attempts per IP and per email address, per minute
+         *       and per hour.
          *
-         *     It does not return live counters, only the current configuration. These
-         *     limits are unrelated to the monthly validation quota, which is returned
-         *     by [`GET /v1/usage/summary`](/en/v1/usage/get-usage-summary). The
-         *     consumption of the current window is reported, on every authenticated
-         *     API response, by the `X-RateLimit-*` headers.
-         *
-         *     {% callout type="note" %}
-         *     When one of these limits is exceeded, the affected operation responds
-         *     with HTTP status `429`, the `Retry-After` header and the
-         *     `X-RateLimit-Limit`, `X-RateLimit-Remaining` and `X-RateLimit-Reset`
-         *     headers.
-         *     {% /callout %}
+         *     It does not return live counters. When a limit is exceeded, the
+         *     affected operation responds with HTTP status `429`.
          */
         get: operations["getUsageLimits"];
         put?: never;
@@ -1741,12 +1719,17 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Validation heatmap by day and hour
-         * @description Returns the user's validations grouped by day of week and hour of day
-         *     in the viewer's local timezone, over the last `days` days (max 90).
+         * Get the validation heatmap by day and hour
+         * @description Returns the validations of the account's personal organization
+         *     grouped by day of week and hour, with no `id`: it is not a
+         *     record.
          *
-         *     Only combinations with at least one validation are returned: the client
-         *     fills in the 7×24 grid with the missing cells at zero.
+         *     The window covers the last `days` days from the moment of the
+         *     query and the cut uses the profile time zone. Withdrawn and
+         *     playground validations do not count.
+         *
+         *     Only cells with at least one validation come back, ordered by
+         *     day and hour.
          */
         get: operations["getUsageHeatmap"];
         put?: never;
@@ -1765,13 +1748,13 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * View the account's validation metrics
-         * @description Returns the validation metrics for the authenticated user:
+         * View the active organization's validation metrics
+         * @description Returns the validation metrics for the active organization,
+         *     excluding withdrawn and playground validations:
          *
-         *     - Total validations
-         *     - Today's and yesterday's validations
-         *     - Success rate
-         *     - Average latency over the last 24 hours
+         *     - Lifetime total and success rate.
+         *     - Today's and yesterday's validations, in the viewer's time zone.
+         *     - Average latency over the last 24 hours.
          *
          *     Includes the Banxico verdict distribution for the last 7 days.
          */
@@ -1792,23 +1775,19 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Get the account's validation time series
-         * @description Returns a time series representing the authenticated user's validations, according to the selected range and metric.
+         * Get the active organization's validation time series
+         * @description Returns the validation time series for the active organization,
+         *     excluding withdrawn and playground validations, for the selected
+         *     range and metric. Only intervals with data are included.
          *
-         *     The interval size varies with the range:
+         *     - `24h`: hourly; `bucket` is the UTC instant that starts the hour.
+         *     - `7d` and `30d`: by the viewer's local day, including today.
+         *     - `90d`: by local week from Monday, last 13 including the current one.
          *
-         *     - `24h`: hourly; the `bucket` key is the UTC instant that starts the hour (`YYYY-MM-DD HH:00`).
-         *     - `7d` and `30d`: by the viewer's local day (`bucket` = local `YYYY-MM-DD`).
-         *     - `90d`: by the viewer's local week, starting on Monday (`bucket` = the local Monday).
-         *
-         *     The window aligns to the viewer's local calendar: `7d` and `30d` are
-         *     whole local days including today, and `90d` is the last 13 local
-         *     weeks including the current one (between 85 and 91 days depending on
-         *     the day of the week). `24h` is the rolling window of the last 24 hours.
-         *
-         *     The `volume` metric breaks down into manual (`direct`) and OCR (`ocr`) validations.
-         *
-         *     The `latency` metric returns the p50, p95, and p99 percentiles.
+         *     With `volume` each point breaks down manual (`direct`) and OCR
+         *     (`ocr`) validations; with `latency`, the p50, p95, and p99
+         *     percentiles and the `avg` average, over validations with a
+         *     measured time only.
          */
         get: operations["getUserInsightsTrends"];
         put?: never;
@@ -1827,8 +1806,12 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * List the account's banks by validation volume or error rate
-         * @description Lists the banks used in the authenticated user's validations over the last 30 days, ranked by total volume or by error rate.
+         * List the active organization's banks by validation volume or error rate
+         * @description Lists the receiving banks in the active organization's validations
+         *     over the last 30 days, ranked by total volume or by error rate.
+         *
+         *     Excluding withdrawn and playground validations. Validations without
+         *     a bank code are left out.
          */
         get: operations["getUserInsightsTopBanks"];
         put?: never;
@@ -1847,10 +1830,14 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * List the most frequent beneficiaries in the account's validations
-         * @description Lists the beneficiaries detected most frequently in the authenticated user's validations over the last 90 days.
+         * List the most frequent beneficiaries in the active organization's validations
+         * @description Lists the beneficiaries detected most frequently in the active
+         *     organization's validations over the last 90 days, excluding withdrawn
+         *     and playground validations.
          *
-         *     Each entry includes the beneficiary label, the receiving bank, and the last 4 digits of the account.
+         *     Each entry includes the beneficiary label, the receiving bank, and
+         *     the last 4 digits of the account. Validations without a receiving
+         *     account of at least 4 digits are left out.
          */
         get: operations["getUserInsightsTopBeneficiaries"];
         put?: never;
@@ -1869,18 +1856,15 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Monthly financial summary (KPIs)
-         * @description Returns {% concept slug="finance" %}the month's KPIs{% /concept %} for the /finanzas panel:
+         * Get the monthly financial summary
+         * @description Returns {% concept slug="finance" %}the month's indicators{% /concept %} for the active organization: counts by
+         *     verdict, amounts, success rate, daily breakdown, counterparties, banks, and comparison with the previous month.
          *
-         *     - Counts by verdict
-         *     - Monetary aggregates (total / verified / unverified volume, average ticket, median, minimum, maximum, verified share)
-         *     - Success rate
-         *     - Average processing time
-         *     - Daily breakdown
-         *     - Counterparties and sending/receiving banks
-         *     - Verdict distribution and comparison with the previous month (percentage deltas, `null` when the previous month had a zero base)
+         *     The month is cut in the time zone of whoever is querying. "Verified" is the `valid` verdict; any other verdict
+         *     counts as unverified, including `returned`.
          *
-         *     "Verified" means Banxico returned `valid` and the CEP was found. Any other verdict counts as unverified.
+         *     Playground validations and withdrawn ones are excluded, except `counts.deleted`. The response carries no `id`:
+         *     only `type` and `attributes`.
          */
         get: operations["getFinanceSummary"];
         put?: never;
@@ -1902,12 +1886,18 @@ export interface paths {
          * Monthly statement (PDF / XLSX / CSV / HTML)
          * @description Generates the month's financial statement {% concept slug="exports-and-formats" %}in four formats{% /concept %}:
          *
-         *     - `format=pdf` (default): bank-statement-style PDF with portfolio summary, verdict distribution, top counterparties and banks, daily breakdown and up to 1,000 transactions in the appendix.
-         *     - `format=xlsx`: workbook with 6 sheets (Resumen, Detalle diario, Top contrapartes, Top bancos, Veredicto, Verificaciones). The Verificaciones sheet carries the month's full history with no cap.
-         *     - `format=csv`: CSV partitioned into `[HEADER]`, `[KPIS]`, `[TRANSACTIONS]` and `[TOTALS]` sections. The section order is stable, which is what makes parsing by marker possible.
-         *     - `format=html`: same content as the PDF, served inline for printing from the browser.
+         *     - `format=pdf` (default): statement with summary, verdicts, top counterparties and banks, daily breakdown and an
+         *       appendix of up to 1000 transactions.
          *
-         *     Every variant returns the `X-Finance-Folio` header with the period's deterministic statement number.
+         *     - `format=xlsx`: workbook with 6 sheets (Resumen, Detalle diario, Top contrapartes, Top bancos, Veredicto,
+         *       Verificaciones), the last with no cap.
+         *
+         *     - `format=csv`: sections `[HEADER]`, `[KPIS]`, `[TRANSACTIONS]` and `[TOTALS]`, in that order, with no
+         *       transaction cap.
+         *
+         *     - `format=html`: the PDF content inline, for printing, with no download.
+         *
+         *     All carry `X-Finance-Folio`: the same user and month yield the same statement number.
          */
         get: operations["getFinanceStatement"];
         put?: never;
@@ -1927,7 +1917,7 @@ export interface paths {
         };
         /**
          * Monthly validations report (CSV / XLSX / PDF / preview)
-         * @description Returns the listing (in SAT-compatible format) of the month's verifications in 15 columns:
+         * @description Returns the month's verifications, oldest first, in 15 columns:
          *
          *     - Fecha.
          *     - Folio plataforma.
@@ -1945,10 +1935,10 @@ export interface paths {
          *     - Folio CEP.
          *     - Tiempo (ms).
          *
-         *     The report can be requested in any of these formats: `format=csv` (default), `format=xlsx`, `format=pdf` (maximum 1000 rows).\
-         *     `format=preview` is also available, to get the first 20 rows as JSON.
+         *     Formats: `format=csv` (default), `format=xlsx`, `format=pdf` (maximum 1000 rows) and `format=preview` (first 20
+         *     rows as JSON).
          *
-         *     For more about exports see {% concept slug="exports-and-formats" %}exports and formats{% /concept %}.
+         *     The CSV opens with metadata and a blank row. Test and deleted verifications are excluded.
          */
         get: operations["getFinanceMonthly"];
         put?: never;
@@ -1968,7 +1958,8 @@ export interface paths {
         };
         /**
          * Counterparty summary (CSV / XLSX / PDF / preview)
-         * @description Groups the month's verifications by **beneficiary account and bank**, and includes 7 columns:
+         * @description Groups the month's verifications by beneficiary account and bank, in descending order by number of
+         *     verifications. It includes 7 columns:
          *
          *     - Cuenta beneficiaria.
          *     - Banco.
@@ -1978,10 +1969,13 @@ export interface paths {
          *     - Primera.
          *     - Última.
          *
-         *     The summary can be requested in any of these formats: `format=csv` (default), `format=xlsx`, `format=pdf` (maximum 1000 rows).\
-         *     `format=preview` is also available, to get the first 20 rows as JSON.
+         *     The total amount sums the amounts of every verification in the group. Test and deleted verifications are
+         *     excluded.
          *
-         *     For more about exports see {% concept slug="exports-and-formats" %}exports and formats{% /concept %}.
+         *     Formats: `format=csv` (default), `format=xlsx`, `format=pdf` (maximum 1000 rows) and `format=preview` (first 20
+         *     rows as JSON).
+         *
+         *     The CSV opens with metadata and a blank row.
          */
         get: operations["getFinanceCounterparties"];
         put?: never;
@@ -2001,24 +1995,25 @@ export interface paths {
         };
         /**
          * Bank summary (CSV / XLSX / PDF / preview)
-         * @description Groups the month's verifications by receiving bank (`banxico_code`), with totals, valid count, success rate and total amount. It contains 6 columns:
+         * @description Groups the month's verifications by receiving bank, in descending order by number of verifications. It includes
+         *     6 columns:
          *
-         *     - Clave Banxico.
+         *     - Banxico code: normally the receiving bank's 5-digit SPEI code; with no normalized bank, the `receiver_bank`
+         *       value as sent (key or name).
          *     - Banco.
          *     - Verificaciones.
          *     - Válidas.
          *     - Tasa éxito (%).
          *     - Monto total.
          *
-         *     The summary can be requested in any of these formats: `format=csv` (default), `format=xlsx`, `format=pdf` (maximum 1000 rows).\
-         *     `format=preview` is also available, to get the first 20 rows as JSON.
+         *     Verifications with neither a normalized receiving bank nor a sent `receiver_bank`, test verifications and
+         *     deleted ones are left out.
          *
-         *     {% callout type="info" %}
-         *     In PDF format, the Totales row reports the row-weighted aggregate success rate (`sum(válidas) * 100 / sum(verificaciones)`), NOT the simple average of the per-row rates.
+         *     Formats: `format=csv` (default), `format=xlsx`, `format=pdf` (maximum 1000 rows) and `format=preview` (first 20
+         *     rows as JSON).
          *
-         *     {% /callout %}
-         *
-         *     For more about exports see {% concept slug="exports-and-formats" %}exports and formats{% /concept %}.
+         *     In the PDF, totals sum only the rows shown, with the rate weighted by rows. The CSV opens with metadata and a
+         *     blank row.
          */
         get: operations["getFinanceByBank"];
         put?: never;
@@ -2038,14 +2033,16 @@ export interface paths {
         };
         /**
          * Accounting export (CSV / XLSX / PDF · DD/MM/YYYY)
-         * @description Exports the same columns as the **monthly verifications report** (15 columns, SAT-compatible format), with dates in `DD/MM/YYYY` and a configurable decimal separator.
+         * @description Exports the same 15 columns as the monthly verifications report, with the date in `DD/MM/YYYY` and the amount
+         *     with a decimal comma (`1.234,56`).
          *
-         *     Designed for direct import into accounting software (Contpaq, Aspel, accounting Excel).
+         *     It is in chronological order, and test and deleted verifications are excluded. It is meant for import into
+         *     accounting software.
          *
-         *     It can be requested in any of these formats: `format=csv` (default), `format=xlsx`, `format=pdf` (maximum 1000 rows).\
-         *     `format=preview` is also available, to get the first 20 rows as JSON.
+         *     Formats: `format=csv` (default), `format=xlsx`, `format=pdf` (maximum 1000 rows) and `format=preview` (first 20
+         *     rows as JSON).
          *
-         *     For more about exports see {% concept slug="exports-and-formats" %}exports and formats{% /concept %}.
+         *     The CSV opens with metadata and a blank row.
          */
         get: operations["getFinanceAccounting"];
         put?: never;
@@ -2064,26 +2061,18 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Bulk CEP download (ZIP)
-         * @description Delivers every available CEP file in a date range as a single ZIP.
+         * Download the receipts in a compressed archive
+         * @description Delivers the available CEP files of a date range in a single ZIP, from the active organization or from the
+         *     personal organization of the account named in `user_id`.
          *
-         *     Each validation with a receipt contributes its XML and PDF file (when
-         *     available), all under the `ceps/` directory. The archive carries two
-         *     manifests with the same content in different formats — `manifest.csv`
-         *     and `manifest.xlsx`: Associating each receipt with its validation, date
-         *     and tracking key. They serve to reconcile without opening the receipts
-         *     one by one.
+         *     Each included validation contributes its XML and its PDF when available, under `ceps/`. The ZIP carries
+         *     `manifest.csv` and `manifest.xlsx`.
          *
-         *     A range with no receipts responds with an HTTP status `404 no_ceps`.
+         *     The manifests associate each receipt with its validation, its date and its tracking key. Test, withdrawn and
+         *     purged validations are excluded.
          *
-         *     Malformed dates, or a `to` earlier than the `from`, respond with an HTTP
-         *     status `400 invalid_range`.
-         *
-         *     {% callout type="info" %}
-         *     For a single receipt there is `GET /v1/validations/{id}/cep`, and for
-         *     the month's statement without the files, `GET /v1/finance/statement`.
-         *
-         *     {% /callout %}
+         *     With no available receipts it responds `404` with `no_ceps`. Invalid dates, or a `to` earlier than `from`,
+         *     respond `400` with `invalid_range`. With no receipt cap on this route.
          */
         get: operations["getFinanceCeps"];
         put?: never;
@@ -2103,31 +2092,24 @@ export interface paths {
         };
         /**
          * List recent CEP exports
-         * @description Returns the last 20 asynchronous CEP exports requested by the caller, newest first, with their state, size and expiry.
+         * @description Returns the 20 most recent asynchronous CEP exports of the active organization, newest first.
          *
-         *     It includes `ready`, `failed` and `expired` ones (the latter are kept for 30 days to explain what happened). An export requested by someone else does not appear.
+         *     It includes every state. `failed` and `expired` ones are kept for 30 days from their creation; after that they
+         *     no longer appear. No pagination parameters or filters.
          */
         get: operations["listFinanceCepExports"];
         put?: never;
         /**
          * Request the CEP archive in the background
-         * @description Queues the preparation of the CEP ZIP for a date range and responds immediately with an HTTP status `202`. It is the asynchronous alternative to `GET /v1/finance/ceps` for large ranges: the archive is built in the background, without holding the connection open.
+         * @description Queues the preparation of the CEP ZIP for a date range and responds `202` with the export, in `queued` state, or
+         *     `building` if it was already in progress.
          *
-         *     The response carries the export in state `queued` and its location in the `Location` header. Poll `GET /v1/finance/ceps/exports/{id}` until `status` is terminal (`ready`, `failed` or `expired`) and download the archive with `GET /v1/finance/ceps/exports/{id}/download`. When it finishes, the service also notifies by email and inside the app, with a link (never with the archive attached).
+         *     The ZIP is the same as `GET /v1/finance/ceps`. When it finishes, the requester is notified according to their
+         *     notification preferences, with a link and never with the archive attached; an export that has not advanced
+         *     for 3 hours is closed as `failed` (`build_failed`) with no notification.
          *
-         *     The archive is the same ZIP that `GET /v1/finance/ceps` delivers. Once ready it can be downloaded for **24 hours**; after that it is deleted and must be requested again.
-         *
-         *     Before queuing, the service counts the CEPs in the range:
-         *
-         *     - With no receipts, it responds with an HTTP status `404` (with `no_ceps` in the body), like the synchronous ZIP.
-         *     - With more than **10,000** receipts, it responds with an HTTP status `422` (with `range_too_large` in the body). Split the range into shorter periods.
-         *
-         *     If an export of the same range is already in progress, it returns that one instead of creating another. Each account can have **2** exports in progress at a time (`429`, with `export_limit_reached`) and the platform allows **5** in total (`503`, with `exports_busy`).
-         *
-         *     The operation supports `Idempotency-Key`.
-         *
-         *     If queueing fails, it responds with an HTTP `503` status
-         *     (`dispatch_failed`).
+         *     With no CEPs it responds `404` with `no_ceps`; with more than 10,000, `422` with `range_too_large`. The ready
+         *     export can be downloaded for 24 hours.
          */
         post: operations["createFinanceCepExport"];
         delete?: never;
@@ -2145,11 +2127,13 @@ export interface paths {
         };
         /**
          * Check the state of a CEP export
-         * @description Returns the state of an asynchronous CEP export. While `status` is `queued` or `building`, poll again after a pause of a few seconds; `ready`, `failed` and `expired` are terminal.
+         * @description Returns the state of an asynchronous CEP export of the active organization.
          *
-         *     With `ready`, the resource carries `item_count`, `size_bytes` and `expires_at`, and the `links.download` link. With `failed`, `error_code` gives the cause.
+         *     While `status` is `queued` or `building`, the query is repeated after a pause of a few seconds. With `ready` it
+         *     carries `item_count`, `size_bytes`, `expires_at` and the `links.download` link; with `failed`, `error_code`
+         *     gives the cause.
          *
-         *     An export that does not exist or was requested by someone else responds with an HTTP status `404` (with `export_not_found` in the body).
+         *     If it does not exist in the active organization, it responds `404` with `export_not_found`.
          */
         get: operations["getFinanceCepExport"];
         put?: never;
@@ -2169,13 +2153,13 @@ export interface paths {
         };
         /**
          * Download the archive of a CEP export
-         * @description Delivers the ZIP of an asynchronous CEP export that is `ready`. It is the same archive as `GET /v1/finance/ceps`: the XML and PDF files under `ceps/` and the `manifest.csv` and `manifest.xlsx` manifests.
+         * @description Delivers the ZIP of an asynchronous CEP export in `ready` state, from the active organization.
          *
-         *     - If the export is still in progress or failed, it responds with an HTTP status `409` (with `export_not_ready` in the body).
-         *     - If the archive expired (24 hours after becoming ready), it responds with an HTTP status `410` (with `export_expired` in the body). Request the export again.
-         *     - If it does not exist or was requested by someone else, it responds with an HTTP status `404` (with `export_not_found` in the body).
+         *     It is the same archive as `GET /v1/finance/ceps`: XML and PDF files under `ceps/`, with `manifest.csv` and
+         *     `manifest.xlsx`. While it has not expired, the download can be repeated.
          *
-         *     While it has not expired, it can be downloaded as many times as needed.
+         *     In progress or `failed` responds `409` with `export_not_ready`; expired, `410` with `export_expired`;
+         *     nonexistent in the active organization, `404` with `export_not_found`.
          */
         get: operations["downloadFinanceCepExport"];
         put?: never;
@@ -2194,30 +2178,22 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Get user's active subscription
-         * @description Returns the authenticated user's active subscription. The response
-         *     always contains a resource: if no active subscription exists, the
-         *     server assigns the default plan.
+         * Get the account's active subscription
+         * @description Returns the authenticated account's active subscription and the
+         *     quota summary in `meta.quota`.
          *
-         *     `source` distinguishes Stripe payments (`stripe`), admin grants
-         *     (`admin_granted`), and plans assigned by the system (`system_default`).
-         *     The cycle summary (`used`, `limit`, `remaining`, and `resets_at`) lives
-         *     in `meta.quota`.
+         *     If there is no active one, the default plan is assigned before
+         *     responding. An expired cycle on a granted or default plan renews on
+         *     read.
          *
-         *     Current-cycle usage is also available from
-         *     [`GET /v1/usage/summary`](/en/v1/usage/get-usage-summary). Its
-         *     `resets_at` is the end of the quota cycle: it matches
-         *     `current_period_end` except on an annual plan, where quota resets every
-         *     month and `resets_at` marks the end of the current month. Available
-         *     plans are returned by [`GET /v1/plans`](/en/v1/plans/list-plans).
+         *     `source` distinguishes `stripe`, `admin_granted`, and
+         *     `system_default`. With `session_id`, `meta.checkout_session` says
+         *     whether the purchase is already reflected in the active
+         *     subscription; without it, that block does not appear.
          *
-         *     Checkout Session verification (R-U1): with `?session_id=cs_…`,
-         *     `meta.checkout_session` tells whether the mirror already reflects
-         *     THIS purchase (`verified: true` only when the attempt belongs to this
-         *     account and is `completed` via webhook, and the active subscription
-         *     is from Stripe, current, and on the same plan). Without verification
-         *     there is no payment confirmation: the success page (`/billing/success`)
-         *     shows an error instead of a generic «Payment received».
+         *     `meta.pause` only appears when a pause is scheduled or in effect.
+         *     Available plans are returned by
+         *     [`GET /v1/plans`](/en/v1/plans/list-plans).
          */
         get: operations["billingGetSubscription"];
         put?: never;
@@ -2622,6 +2598,29 @@ export interface webhooks {
 }
 export interface components {
     schemas: {
+        /**
+         * @description Companion descriptor present in the `meta` block of every enveloped response (and in the `meta` of
+         *     outgoing webhook bodies). It lets the integration assert the timezone contract without re-reading
+         *     the specification.
+         * @example {
+         *       "timezone": "UTC",
+         *       "format": "ISO 8601"
+         *     }
+         */
+        DatetimeMeta: {
+            /**
+             * @description Always `UTC`: the canonical timezone for every datetime field in the body.
+             * @example UTC
+             * @enum {string}
+             */
+            timezone: "UTC";
+            /**
+             * @description Always `ISO 8601`: explicit `Z` suffix on every datetime.
+             * @example ISO 8601
+             * @enum {string}
+             */
+            format: "ISO 8601";
+        };
         /** @description A single error: the stable code the client branches on, the human-readable message (that one translated), the HTTP status, and, when the failure is about one field, the pointer naming it. */
         ErrorObject: {
             /**
@@ -2658,29 +2657,6 @@ export interface components {
                  */
                 pointer: string;
             };
-        };
-        /**
-         * @description Companion descriptor present in the `meta` block of every enveloped response (and in the `meta` of
-         *     outgoing webhook bodies). It lets the integration assert the timezone contract without re-reading
-         *     the specification.
-         * @example {
-         *       "timezone": "UTC",
-         *       "format": "ISO 8601"
-         *     }
-         */
-        DatetimeMeta: {
-            /**
-             * @description Always `UTC`: the canonical timezone for every datetime field in the body.
-             * @example UTC
-             * @enum {string}
-             */
-            timezone: "UTC";
-            /**
-             * @description Always `ISO 8601`: explicit `Z` suffix on every datetime.
-             * @example ISO 8601
-             * @enum {string}
-             */
-            format: "ISO 8601";
         };
         /**
          * @description Field-name change notice. It only appears on `POST /v1/validate`,
@@ -2949,6 +2925,25 @@ export interface components {
                 retry_after: number;
             };
         };
+        /** @description Request metadata. */
+        ResponseMeta: {
+            /**
+             * @description API version that processed the request.
+             * @example 1.422.5
+             */
+            version: string;
+            /**
+             * @description API route prefix version.
+             * @example v1
+             */
+            api_version: string;
+            /**
+             * @description Unique request identifier, 24 hexadecimal characters.
+             * @example a1b2c3d4e5f6a7b8c9d0e1f2
+             */
+            request_id: string;
+            datetime: components["schemas"]["DatetimeMeta"];
+        };
         /**
          * @description JSON:API-style error response. The `code` field is the stable,
          *     machine-readable contract and is never translated: branching is done on
@@ -3176,88 +3171,88 @@ export interface components {
              */
             scope_id: string | null;
         };
-        /** @description Consolidated set for the authenticated user returned by `GET /v1/users/me`: profile, API key metadata, active subscription, two-factor authentication (2FA) state, role permissions and notification summary in a single call. */
+        /** @description Data for the authenticated account: profile, API key, subscription, two-factor authentication (2FA), permissions, roles and notifications. */
         UserMeBundle: {
             /**
              * Format: uuid
-             * @description Unique user identifier (UUID v4).
+             * @description Unique account identifier.
              * @example b1e4a2c3-1234-4abc-8def-000000000001
              */
-            id?: string;
+            id: string;
             /**
              * Format: email
-             * @description Email address tied to the user account: the one it signs in with and where its notifications arrive.
+             * @description Account email address, used to sign in and receive notifications.
              * @example carlos@example.com
              */
-            email?: string;
+            email: string;
             /**
-             * @description Name the user is presented with in the interface. Up to 100 characters.
+             * @description Visible account name. Up to 100 characters.
              * @example Carlos Lopez
              */
-            name?: string;
+            name: string;
             /**
-             * @description Account status. Only `active` allows API operations. `suspended`: Account suspended; `revoked`: Deleted by the user.
+             * @description Account status: `active`, `suspended`, or `revoked` (closed).
              * @example active
              * @enum {string}
              */
-            status?: "active" | "suspended" | "revoked";
+            status: "active" | "suspended" | "revoked";
             /**
-             * @description IANA timezone the dates are presented to the user in.
+             * @description IANA timezone in which account dates are presented.
              * @example America/Mexico_City
              */
-            timezone?: string;
+            timezone: string;
             /**
-             * @description Language the user account prefers for the interface and the notifications — `es`: Spanish; `en`: English; `null`: The user account has not chosen a preferred language yet.
+             * @description Preferred account language for the interface and notifications — `es`: Spanish; `en`: English; `null`: Not chosen yet.
              * @example es
              * @enum {string|null}
              */
-            language?: "es" | "en" | null;
+            language: "es" | "en" | null;
             /**
              * Format: date-time
              * @description Date and time when the email was verified, in ISO 8601 UTC. `null` when it is still pending.
              * @example 2026-04-30T10:15:00Z
              */
-            email_verified_at?: string | null;
+            email_verified_at: string | null;
             /**
              * Format: date-time
              * @description Date and time when the account was created, in ISO 8601 UTC.
              * @example 2026-01-15T08:00:00Z
              */
-            created_at?: string;
-            /** @description The user account's live API key data, or `null` when it has none. It never carries the full key: for that there is `POST /v1/users/me/api-key/reveal`, which requires the password. */
-            api_key?: {
+            created_at: string;
+            /** @description Live API key data for the active organization, or `null` when there is none. It never carries the full key. */
+            api_key: {
                 /**
-                 * @description First 8 characters of the API key, which identify it without revealing it.
+                 * @description Visible prefix of the live API key.
                  * @example veriko_
                  */
                 prefix?: string;
                 /**
-                 * @description Last 4 characters of the API key, used to render it masked (`veriko_a1b2••••••f9c2`). `null` for the oldest keys, which did not store it.
+                 * @description Last 4 characters of the API key. `null` for old keys that did not store it.
                  * @example f9c2
                  */
                 last_4?: string | null;
             } | null;
-            /** @description The user account's active subscription. When there is none, it carries the values of the system default plan, and it is `null` only when it could not be read — the case `_warnings` reports. */
-            subscription?: {
+            /** @description The account's current subscription. With none, it carries the default plan. `null` only if it could not be read. */
+            subscription: {
                 /**
-                 * @description Unique, human-readable plan identifier.
+                 * @description Unique, human-readable plan identifier. The current or default one.
                  * @example pro
                  */
                 plan_slug?: string;
                 /**
-                 * @description Display name of the active plan, as the plan catalog shows it. It is `null` when the catalog could not be read.
+                 * @description Display name of the plan. `null` when the subscription plan is not found.
                  * @example Pro
                  */
                 plan_name?: string | null;
                 /**
-                 * @description Current subscription status per the billing cycle. `active`: Up to date; `trialing`: In trial; `past_due`: A charge is outstanding; `canceled`: Cancelled; `paused`: Paused.
+                 * @description Subscription status: `active`, `trialing`, `past_due`, `canceled`, or `paused`.
                  * @example active
                  * @enum {string}
                  */
                 status?: "active" | "past_due" | "canceled" | "paused" | "trialing";
                 /**
                  * Format: date-time
-                 * @description Date and time when the current billing period ends, in ISO 8601 UTC.
+                 * @description Date and time when the current period ends, in ISO 8601 UTC. `null` with no current subscription.
                  * @example 2026-06-15T00:00:00Z
                  */
                 current_period_end?: string | null;
@@ -3268,57 +3263,57 @@ export interface components {
                  */
                 cancel_at?: string | null;
                 /**
-                 * @description Billing cadence — `once`: One cycle with no automatic renewal; `month`: Monthly; `year`: Yearly.
+                 * @description Billing cadence — `month`, `year`, or `once`. `null` with no current subscription.
                  * @example month
                  * @enum {string|null}
                  */
                 billing_interval?: "month" | "year" | "once" | null;
             } | null;
             /** @description Two-factor authentication (2FA) state. */
-            two_factor?: {
+            two_factor: {
                 /**
-                 * @description `true` when the account has two-factor authentication (2FA) active, that is, when some method is enabled (`primary` is not `null`). A passkey alone does not turn 2FA on. Derived from the methods, not stored.
+                 * @description `true` when some two-factor authentication (2FA) method is enabled, including `passkey` as the only method.
                  * @example true
                  */
                 enabled?: boolean;
                 /**
                  * @deprecated
-                 * @description **Deprecated:** use the primary field. It carries the same value as primary: the first enabled method in ladder order, or `null` when none is enabled. It used to allow only `sms` and `email`; it now also allows `app`.
+                 * @description **Deprecated:** same value as `primary`. Values: `passkey`, `app`, `email`, `sms`, or `null`.
                  * @example app
                  * @enum {string|null}
                  */
-                method?: "app" | "email" | "sms" | null;
+                method?: "passkey" | "app" | "email" | "sms" | null;
                 /**
                  * Format: date-time
                  * @description Date and time of the last passed 2FA challenge with any method, in ISO 8601 UTC; `null` when never used.
                  * @example null
                  */
                 last_used_at?: string | null;
-                /** @description The four methods in ladder order (`passkey`, `app`, `email`, `sms`) with their state and availability (`available`). The /security front reads these. */
+                /** @description The four methods in ladder order: `passkey`, `app`, `email`, `sms`. */
                 methods?: components["schemas"]["UserTwoFactorMethod"][];
                 /**
-                 * @description First enabled method in ladder order (the one the login challenges); `null` when none is enabled. Derived, not stored.
+                 * @description First enabled method in ladder order (`passkey`, `app`, `email`, or `sms`; the one the login challenges); `null` when none is enabled.
                  * @example app
                  * @enum {string|null}
                  */
                 primary?: "passkey" | "app" | "email" | "sms" | null;
                 /**
-                 * @description Unused recovery codes left (0 when no set is live).
+                 * @description Number of unused recovery codes left. `0` with no live set.
                  * @example 5
                  */
                 recovery_codes_remaining?: number;
             };
-            /** @description Flat, sorted list of the user account's effective permissions, in keys such as `validations.records.read`: the ones its roles grant on the platform and in its personal organization. */
-            permissions?: string[];
+            /** @description Flat, sorted list of the account's effective permissions, on the platform and in its personal organization. */
+            permissions: string[];
             /**
-             * @description `true` when the user account can enter the administration panel.
+             * @description `true` when the account can enter the administration panel.
              * @example false
              */
-            platform_access?: boolean;
-            /** @description The roles the user account currently holds, each with its scope. */
-            roles?: components["schemas"]["RoleAssignmentSummary"][];
-            /** @description Summary of the user's notification queue. */
-            notifications?: {
+            platform_access: boolean;
+            /** @description Roles the account currently holds, each with its scope, in assignment order. */
+            roles: components["schemas"]["RoleAssignmentSummary"][];
+            /** @description Account notification summary. */
+            notifications: {
                 /**
                  * @description Number of notifications that are neither read nor archived.
                  * @example 3
@@ -3336,12 +3331,12 @@ export interface components {
                 telegram_linked?: boolean;
             };
             /**
-             * @description `true` when no document is left pending: neither the Terms of Service nor the Privacy Notice. `false` when the acceptance of either is missing, or when the team required acceptance of a version that the account has not accepted yet. Gates the post-login consent modal, which lists what is pending in `GET /users/me/legal/pending`.
+             * @description `true` when acceptance of the current Terms of Service and Privacy Notice is not pending.
              * @example true
              */
-            legal_accepted?: boolean;
+            legal_accepted: boolean;
             /**
-             * @description Pieces that could not be computed while assembling the response. It only appears when one failed, and the fields that depended on it arrive at their empty value (`null` or an empty list).
+             * @description Pieces that could not be computed: `subscription_unavailable`, `permissions_unavailable`, `notifications_unread_count_unavailable`, `notifications_push_unavailable`, `notifications_telegram_unavailable`, or `legal_accepted_unavailable`. It only appears when one failed; its fields arrive as `null`, `false`, `0`, or an empty list.
              * @example [
              *       "subscription_unavailable"
              *     ]
@@ -3379,7 +3374,7 @@ export interface components {
              */
             enabled?: boolean;
             /**
-             * @description Maximum number of automatic retries. Once reached, the cycle enters the `exhausted` terminal state. The allowed limit depends on the plan: Gratis (free) 1, Personal 3, Negocio (business) 5, Empresa (enterprise) 10 and Volumen (volume) 20; exceeding it returns `422 retry_policy_invalid`.
+             * @description Maximum number of automatic retries. Once reached, the cycle enters the `exhausted` terminal state. The plan's effective cap is in `meta.caps.max_retries_cap` (only in `GET /v1/users/me/retry-policy`); exceeding it returns `422 retry_policy_invalid`.
              * @example 3
              */
             max_retries?: number;
@@ -3389,7 +3384,7 @@ export interface components {
              */
             interval_seconds?: number;
             /**
-             * @description Outcomes that trigger a retry. By default, they are `not_found`, `cep_unavailable`, and `error`; the combination `["not_found", "cep_unavailable"]` excludes `error`.
+             * @description Outcomes that trigger a retry: `not_found`, `cep_unavailable` or `error`. When saving the policy with `enabled=true` it is required and non-empty; the combination `["not_found", "cep_unavailable"]` excludes `error`.
              * @example [
              *       "not_found",
              *       "cep_unavailable",
@@ -3398,7 +3393,7 @@ export interface components {
              */
             outcomes?: ("not_found" | "cep_unavailable" | "error")[];
         };
-        /** @description Body for `POST /v1/validate` for a manual SPEI validation; requires `tracking_key` or `numeric_reference`, and exactly one of the two ways to give the account: `beneficiary_account` or `candidate_accounts`. `send_date` is conditionally optional: when missing or unusable, the service tries candidate dates (date retries, RN-VALID-013). Accepts the JSON:API envelope `{ data: { attributes: {...} } }` or a flat object. */
+        /** @description Body for `POST /v1/validate` for a manual SPEI validation; requires `tracking_key` or `numeric_reference`, and exactly one of the two ways to give the account: `beneficiary_account` or `candidate_accounts`. `send_date` is conditionally optional: when missing or unusable, the service tries candidate dates. Accepts the JSON:API envelope `{ data: { attributes: {...} } }` or a flat object. */
         ValidationRequest: ({
             /**
              * Format: date
@@ -3408,7 +3403,10 @@ export interface components {
             send_date?: string;
             /**
              * Format: double
-             * @description Transfer amount in Mexican pesos (MXN), greater than zero, with up to two decimal places and at most 13 integer digits. Scientific notation (e.g. `1e-5`) is rejected when sent as text.
+             * @description Transfer amount in Mexican pesos (MXN), greater than zero, with up
+             *     to two decimal places and 13 integer digits. Accepted as a number
+             *     or as numeric text; in text, scientific notation (`1e-5`) is
+             *     rejected.
              * @example 15000.5
              */
             amount: number;
@@ -3423,28 +3421,37 @@ export interface components {
              */
             numeric_reference?: string;
             /**
-             * @description **SPEI name or code** of the sending bank. The SPEI code has 4 or 5 digits; the 3-digit short code, the CLABE prefix, is also accepted (for example, `137` is `40137`). When it is missing or incorrect, the tracking key may provide it. If it still cannot be resolved, the response is an HTTP status `422`.
+             * @description **SPEI name or code** of the sending bank: 4- or 5-digit code, 3-digit CLABE-prefix short code (`137` is `40137`), or name. When missing or unrecognized, the tracking key may provide it; with no resolution, the response is `422`.
              * @example BANCO NACIONAL DE MEXICO
              */
             sender_bank?: string;
             /**
-             * @description **SPEI name / code** of the receiving bank. The SPEI code has 4 or 5 digits; the 3-digit short code, the CLABE prefix, is also accepted (for example, `137` is `40137`). Optional when the bank can be identified from `beneficiary_account`. If it cannot be resolved, the response is HTTP status `422`.
+             * @description **SPEI name or code** of the receiving bank: 4- or 5-digit code, 3-digit CLABE-prefix short code, or name. Optional when derived from the account; if it contradicts the account, the response is `422`, except with `recipient_is_bank=true`.
              * @example BBVA MEXICO
              */
             receiver_bank?: string;
             /**
-             * @description Receiving account for the transfer. Accepts a CLABE (18 digits), a card (16 digits), or a DiMo phone (10 digits). It cannot be sent together with `candidate_accounts`: sending both returns `422`.
-             * @example 012180004412345678
+             * @description Receiving account: CLABE (18 digits), card (16), or DiMo phone
+             *     (10), with spaces or hyphens between digits if desired. Required
+             *     unless `candidate_accounts` is sent; together they respond `422`
+             *     with `account_and_candidates_mutually_exclusive`.
+             * @example 012180000000000002
              */
             beneficiary_account?: string;
             /**
-             * @description Accounts among which the receiving one is, when it is not known. It
-             *     replaces `beneficiary_account`: sending both returns `422`. Between 2
-             *     and 10 accounts, CLABE (18 digits), card (16) or DiMo phone (10),
-             *     with a valid check digit and no repeats.
+             * @description Accounts among which the receiving one is, instead of
+             *     `beneficiary_account`; together they respond `422` with
+             *     `account_and_candidates_mutually_exclusive`. From 2 up to
+             *     the current maximum (3 by default, never over 10; an excess
+             *     reports `meta.max`): CLABE, card, or DiMo phone, no repeats.
+             *
+             *     It costs a single quota unit; the winner travels in full in
+             *     `normalized_data.beneficiary_account` and `candidate_match`
+             *     reports its position. An invalid list responds `422` with
+             *     `candidate_accounts_invalid`.
              * @example [
-             *       "012180004412345678",
-             *       "002010077777777771"
+             *       "012180000000000002",
+             *       "002010000000000001"
              *     ]
              */
             candidate_accounts?: string[];
@@ -3454,35 +3461,65 @@ export interface components {
              * @example false
              */
             recipient_is_bank: boolean;
-            /** @description **Automatic retry** policy for this validation. If omitted, the general policy configured for the user is applied. Retries do NOT consume validation quota. */
+            /**
+             * @description Automatic retry policy for this validation. Omitted, `null`, or
+             *     not an object: the active stored policy applies, when there is
+             *     one; if it hits the current caps, it is silently disabled for
+             *     this validation.
+             *
+             *     With `enabled=false`, the rest is ignored. Retries do not consume
+             *     quota.
+             */
             retry_policy?: components["schemas"]["RetryPolicy"];
             /**
-             * @description Reference of your own that is returned as sent in the validation, in its webhooks, and as an exact filter of `GET /v1/validations`. Text of 1 to 64 characters, without line breaks or emoji; it is trimmed before being stored. A value that does not comply is rejected with `422` (`invalid_client_ref`). It must not contain personal data.
+             * @description Reference of your own that returns in the validation, in its webhooks, and as an exact filter of `GET /v1/validations`. Text of 1 to 64 characters, without line breaks or emoji; trimmed before being stored. Absent or `null` is not stored; an invalid value responds `422` with `invalid_client_ref`. No personal data.
              * @example orden-4812
              */
             client_ref?: string;
+            /**
+             * Format: uuid
+             * @description Earlier validation that this one corrects: one of the same organization that finished without
+             *     confirming the transfer (`failed`, `error`, `not_found` or `invalid`). The corrected details are sent
+             *     as in a manual validation, without uploading the image again.
+             *
+             *     The new one is linked to the original: it returns it in `corrected_from`, also in its webhooks, and
+             *     the original returns it in `corrected_to`. It consumes one quota unit and, without its own
+             *     `client_ref`, keeps the original's.
+             *
+             *     A foreign or missing original responds `404` (`not_found`); one that does not allow correction,
+             *     `422` (`correction_source_not_eligible`). A correction that also fails to confirm can be corrected
+             *     in turn.
+             * @example 3fa85f64-5717-4562-b3fc-2c963f66afa6
+             */
+            source_validation_id?: string;
         } & (unknown | unknown)) | unknown | unknown;
-        /** @description Where the request that created the validation came from: the dashboard, the Android app, the direct API, an official SDK (with its language), the official MCP server or the Telegram bot. It is derived from the authentication method and the client's `User-Agent`; it is informational and does not change the result or billing. */
+        /**
+         * @description Origin of the request that created the validation, with channel, client, version, and label.
+         *     It is informational: it changes neither the result nor billing.
+         */
         ValidationOrigin: {
             /**
-             * @description Origin channel — `panel`: web dashboard; `app`: Android app; `api`: direct API with a key; `sdk`: official SDK; `mcp`: official MCP server; `telegram`: Telegram bot.
+             * @description Origin channel — `panel`: Web dashboard; `app`: Android app; `api`: Direct API with a key;
+             *     `sdk`: Official SDK; `mcp`: Official MCP server; `telegram`: Telegram bot.
              * @example sdk
              * @enum {string}
              */
             channel: "panel" | "app" | "api" | "sdk" | "mcp" | "telegram";
             /**
-             * @description Official SDK language when `channel` is `sdk`; `null` for the other channels.
+             * @description Official SDK language when `channel` is `sdk` — `javascript`: JavaScript; `python`: Python;
+             *     `php`: PHP; `go`: Go; `ruby`: Ruby; `java`: Java; `dotnet`: .NET. `null` for the other channels or when the SDK was not recognized.
              * @example python
              * @enum {string|null}
              */
             client: "javascript" | "python" | "php" | "go" | "ruby" | "java" | "dotnet" | null;
             /**
-             * @description Version of the SDK, the MCP server or the app, as sent by the client; `null` when not sent.
+             * @description Version of the SDK, the MCP server, or the app, as sent by the client.
+             *     `null` when it was not sent or the channel does not carry it.
              * @example 0.8.0
              */
             client_version: string | null;
             /**
-             * @description Display label in the response language: `Panel`, `Android app`, `API`, `SDK (Python)`, `MCP` or `Telegram`.
+             * @description Origin label ready to display, in the response language.
              * @example SDK (Python)
              */
             label: string;
@@ -3490,61 +3527,78 @@ export interface components {
         /** @description Account detected in the receipt. */
         DetectedAccount: {
             /** @description Digits of the detected account. */
-            digits?: string;
-            /** @description Label of the detected account. */
-            label?: string;
-            /** @description Bank of the detected account. */
-            bank_name?: string;
+            digits: string;
+            /** @description Label of the detected account. `null` when the receipt does not show it. */
+            label: string | null;
+            /** @description Bank of the detected account. `null` when the receipt does not show it. */
+            bank_name: string | null;
         };
-        /** @description Stable code for a validation failure. The list is not closed: an unexpected failure carries `internal_error` and other failures may carry the code of their cause, so treat an unknown value as a generic failure. */
-        ValidationErrorCode: string | ("network" | "captcha" | "max_retries_exceeded" | "ttl_expired" | "preflight_failed" | "rate_limit_exhausted" | "dispatch_failed" | "bank_code_unresolvable_for_phone" | "intra_bank_no_cep" | "not_found_identity" | "not_found_account" | "not_found_amount" | "not_found_account_and_amount" | "not_found_account_or_amount" | "tracking_key_truncated" | "other_account_exists" | "internal_error");
-        /** @description Full retry cycle state with configuration, progress, and current status. */
+        /** @description Stable code for a validation failure. The list is not closed: an unexpected failure carries `internal_error` and other failures may carry the code of their cause: an unknown value is equivalent to a generic failure. */
+        ValidationErrorCode: string | ("network" | "captcha" | "max_retries_exceeded" | "ttl_expired" | "preflight_failed" | "rate_limit_exhausted" | "dispatch_failed" | "bank_code_unresolvable_for_phone" | "intra_bank_no_cep" | "not_found_identity" | "not_found_account" | "not_found_amount" | "not_found_account_and_amount" | "not_found_account_or_amount" | "tracking_key_truncated" | "other_account_exists" | "account_unresolvable" | "account_ambiguous" | "masked_account_unresolvable" | "banxico_error" | "ocr_error" | "validation_failed" | "internal_error");
+        /** @description Complete retry cycle state, with the configured policy and its progress. */
         RetryStateFull: {
             /**
-             * @description `true` when the validation has retries configured, even if its cycle has already ended (`terminal_state`).
+             * @description `true` when the validation has retries configured, even if its cycle has already ended.
              * @example true
              */
-            enabled?: boolean;
+            enabled: boolean;
             /**
-             * @description Configured maximum number of retries; `null` when `enabled` is `false`.
+             * @description Maximum number of retries in the policy: `0` when disabled and `null` when none was ever configured.
              * @example 3
              */
-            max_retries?: number | null;
+            max_retries: number | null;
             /**
-             * @description Interval between retries in seconds, from `300` to `86400`; `null` when `enabled` is `false`.
+             * @description Number of seconds between retries in the policy; `null` when no policy was ever configured.
              * @example 600
              */
-            interval_seconds?: number | null;
+            interval_seconds: number | null;
             /**
-             * @description Outcomes that trigger a retry: `not_found`, `cep_unavailable`, and `error`; `null` when `enabled` is `false`.
+             * @description Outcomes that trigger a retry — `not_found`: Banxico did not find the operation;
+             *     `cep_unavailable`: Payment identified with no CEP yet; `error`: Lookup failure.
+             *     `null` when no policy was ever configured.
              * @example [
              *       "not_found",
              *       "cep_unavailable",
              *       "error"
              *     ]
              */
-            outcomes?: ("not_found" | "cep_unavailable" | "error")[] | null;
+            outcomes: ("not_found" | "cep_unavailable" | "error")[] | null;
             /**
              * @description Number of retries completed so far.
              * @example 1
              */
-            attempts_completed?: number;
-            /** @description Date of the next retry; `null` when none is scheduled. */
-            next_attempt_at?: components["schemas"]["TimestampUTC"] | null;
-            /** @description Date when a retry produced `valid`; `null` until that occurs. */
-            resolved_at?: components["schemas"]["TimestampUTC"] | null;
-            /** @description Date when attempts were exhausted; `null` until that occurs. */
-            exhausted_at?: components["schemas"]["TimestampUTC"] | null;
-            /** @description Cycle cancellation date; `null` until that occurs. */
-            cancelled_at?: components["schemas"]["TimestampUTC"] | null;
+            attempts_completed: number;
             /**
-             * @description Cycle state: `pending`, `resolved`, `exhausted`, or `cancelled`. It is `null` when the validation has no retry cycle.
+             * @description Date and time of the next retry, in ISO 8601 UTC. `null` when none is scheduled.
+             * @example null
+             */
+            next_attempt_at: components["schemas"]["TimestampUTC"] | null;
+            /**
+             * @description Date and time when a retry produced a final outcome (`valid`, `invalid`, or `returned`), in ISO 8601 UTC.
+             *     `null` until that occurs.
+             * @example null
+             */
+            resolved_at: components["schemas"]["TimestampUTC"] | null;
+            /**
+             * @description Date and time when retries were exhausted, in ISO 8601 UTC. `null` until that occurs.
+             * @example null
+             */
+            exhausted_at: components["schemas"]["TimestampUTC"] | null;
+            /**
+             * @description Date and time the cycle was cancelled, in ISO 8601 UTC. `null` until that occurs.
+             * @example null
+             */
+            cancelled_at: components["schemas"]["TimestampUTC"] | null;
+            /**
+             * @description Cycle state — `pending`: With a retry scheduled; `resolved`: With a final outcome; `exhausted`: No
+             *     retries left; `cancelled`: Cancelled. `null` when there is no cycle, it no longer continues, or an
+             *     attempt is under way.
              * @example pending
              * @enum {string|null}
              */
-            terminal_state?: "pending" | "resolved" | "exhausted" | "cancelled" | null;
+            terminal_state: "pending" | "resolved" | "exhausted" | "cancelled" | null;
         };
-        /** @description JSON:API SPEI validation resource returned by the individual lookup and synchronous validation. */
+        /** @description SPEI validation resource in the detail view and in synchronous validation. The detail view adds `user_name`, `beneficiary_saved`, and `corrected_to` when applicable. */
         Validation: components["schemas"]["JsonApiResourceBase"] & {
             /**
              * Format: uuid
@@ -3558,57 +3612,73 @@ export interface components {
              * @enum {string}
              */
             type: "validation";
-            /** @description Canonical validation data. */
+            /** @description Validation data. */
             attributes: {
                 /**
-                 * @description Validation mode — `direct`: Manual entry of the fields; `ocr`: Reading of the receipt image.
+                 * @description Validation mode — `direct`: manual entry or import; `ocr`: reading of the receipt image or PDF.
                  * @example direct
                  * @enum {string}
                  */
-                validation_type?: "direct" | "ocr";
-                /** @description Where the validation came from. `null` for validations created before the origin was recorded. */
-                origin?: components["schemas"]["ValidationOrigin"] | null;
+                validation_type: "direct" | "ocr";
+                /** @description Where the validation came from. `null` when it was not recorded. */
+                origin: components["schemas"]["ValidationOrigin"] | null;
                 /**
-                 * @description `true` when the result comes from a playground simulation. The simulation runs without Banxico calls, quota consumption, persistence, webhooks, or notifications.
+                 * @description `true` when the result comes from a playground simulation.
+                 *     Only in the simulation response.
+                 *
+                 *     The simulation runs without Banxico calls, quota
+                 *     consumption, persistence, webhooks, or notifications.
                  * @example false
                  */
-                is_playground?: boolean;
+                is_playground: boolean;
                 /**
-                 * @description Lifecycle state — `queued`: Awaiting processing; `processing`: In progress; `valid`: The CEP was found and matches; `not_found`: Banxico cannot find the operation; `cep_unavailable`: Banxico recognizes the transaction but the CEP is not available; `invalid`: Banxico did not return a recognizable verdict; `returned`: the transfer was settled and later returned; `failed`: The validation stopped because of a problem in the data sent; `error`: The validation stopped because of a service failure.
+                 * @description Lifecycle state. `queued`: awaiting processing; `processing`: in progress; `valid`: CEP found and
+                 *     matching; `not_found`: payment not found; `cep_unavailable`: transaction recognized, CEP unavailable.
+                 *
+                 *     `invalid`: unrecognized response or non-matching CEP; `returned`: settled and later returned;
+                 *     `failed`: stopped because of the data sent; `error`: stopped because of a service failure.
                  * @example valid
                  * @enum {string}
                  */
-                status?: "queued" | "processing" | "valid" | "not_found" | "cep_unavailable" | "invalid" | "returned" | "failed" | "error";
+                status: "queued" | "processing" | "valid" | "not_found" | "cep_unavailable" | "invalid" | "returned" | "failed" | "error";
                 /**
-                 * @description Verdict reported by Banxico. Values: `valid`, `not_found`, `cep_unavailable`, `invalid`, `returned`, or `error`; `pending` with no verdict. `returned`: settled and sent back. `valid` is not final: it moves to `returned` when Banxico reports the return on recheck (`POST /v1/validations/{id}/recheck`, or automatic for 72 hours; `validation.returned` is emitted). `error` when the request reached Banxico and the service failed; `error_code` identifies the cause.
+                 * @description Verdict reported by Banxico. A found payment is not final: it changes when a recheck reports its
+                 *     return, automatic for 72 hours or with `POST /v1/validations/{id}/recheck`; `validation.returned` is
+                 *     emitted.
+                 *
+                 *     `pending`: no verdict; `valid`: found and matching; `not_found`: not found; `cep_unavailable`:
+                 *     identified without a CEP; `invalid`: unrecognized response or non-matching CEP.
+                 *
+                 *     `returned`: settled and returned; `error`: lookup failed.
                  * @example valid
+                 * @enum {string}
                  */
-                banxico_status?: string | null;
+                banxico_status: "pending" | "valid" | "not_found" | "cep_unavailable" | "invalid" | "returned" | "error";
                 /**
-                 * @description Milliseconds spent processing the validation.
+                 * @description Number of milliseconds spent processing. `null` while the validation has not finished.
                  * @example 1320
                  */
-                processing_time_ms?: number | null;
-                /** @description Copy of the original request fields. `send_date` keeps the sending date exactly as sent, even when Banxico found the payment with another date. Each field is emitted twice: with its Spanish name, deprecated, and with its canonical English name; read the English one, because the Spanish names will be removed in a future version. */
+                processing_time_ms: number | null;
+                /** @description Copy of the fields sent, with each English name and its deprecated Spanish twin. `send_date` keeps the date sent even when the payment is found with another. Omitted on a purged validation. */
                 request_data?: {
                     /**
                      * Format: date
                      * @description Transfer send date (`YYYY-MM-DD`).
                      */
                     send_date?: string;
-                    /** @description Transfer amount in MXN. */
-                    amount?: number;
+                    /** @description Transfer amount in MXN. It echoes what was sent: if it arrived as numeric text, it returns as text. */
+                    amount?: number | string;
                     /** @description Identifier assigned by the sending bank (tracking key). */
                     tracking_key?: string;
-                    /** @description Numeric series of up to 7 digits identifying the transfer. It is not unique and may repeat. */
-                    numeric_reference?: string;
-                    /** @description Sending bank: name or SPEI code in direct validation, SPEI code read from the receipt in OCR validation. */
+                    /** @description Numeric reference sent, up to 7 digits when valid. It is not unique: it may repeat. */
+                    numeric_reference?: string | number;
+                    /** @description Sending bank sent, name or SPEI code. The Spanish twin is `sender_bank` in direct validation and `sender_bank` in OCR. */
                     sender_bank?: string;
-                    /** @description Receiving bank: name or SPEI code in direct validation, SPEI code read from the receipt in OCR validation. */
+                    /** @description Receiving bank sent, name or SPEI code. The Spanish twin is `receiver_bank` in direct validation and `receiver_bank` in OCR. */
                     receiver_bank?: string;
                     /** @description Receiving account (CLABE, card, or mobile/DiMo). */
                     beneficiary_account?: string;
-                    /** @description Candidate accounts to try, in order, when the receipt account is masked. */
+                    /** @description Candidate accounts sent, in the order they are tried. Only when the request included them. */
                     candidate_accounts?: string[];
                     /** @description `true` when the receiver is a SPEI participant (bank). */
                     recipient_is_bank?: boolean;
@@ -3616,220 +3686,252 @@ export interface components {
                     [key: string]: unknown;
                 };
                 /**
-                 * @description Reference of your own sent in the request (`client_ref`), returned as sent. It only appears when the request included it. It lets you tie the validation to an order of your own, and `GET /v1/validations` accepts it as an exact filter. It must not contain personal data.
+                 * @description Reference sent in the request (`client_ref`), already trimmed. It only appears when the request included it. `GET /v1/validations` accepts it as an exact filter. It must not contain personal data.
                  * @example orden-4812
                  */
                 client_ref?: string;
                 /**
                  * Format: date-time
-                 * @description Validation creation timestamp in ISO 8601 UTC.
+                 * @description Date and time the validation was created, in ISO 8601 UTC.
                  * @example 2025-03-15T14:22:10Z
                  */
-                created_at?: string;
+                created_at: string;
                 /**
                  * Format: date-time
-                 * @description Date and time of completion, in ISO 8601 UTC. `null` while it has not finished.
+                 * @description Date and time of completion, in ISO 8601 UTC. `null` while it has not finished. With several attempts it is the most recent one.
                  * @example 2025-03-15T14:22:11Z
                  */
-                completed_at?: string | null;
+                completed_at: string | null;
                 /**
                  * Format: date-time
-                 * @description Queue-entry timestamp in ISO 8601 UTC.
+                 * @description Date and time of entry into the queue, in ISO 8601 UTC. Only on queued validations.
                  * @example 2026-04-30T10:15:00Z
                  */
-                enqueued_at?: string | null;
+                enqueued_at?: string;
                 /**
                  * Format: date-time
-                 * @description Processing start timestamp in ISO 8601 UTC.
+                 * @description Date and time processing started, in ISO 8601 UTC. Only when processing has started.
                  * @example 2026-04-30T10:15:00Z
                  */
-                processing_started_at?: string | null;
+                processing_started_at?: string;
                 /**
                  * Format: date-time
-                 * @description Expiration timestamp for queued validations in ISO 8601 UTC. After this, the validation moves to `error` with `error_code` `ttl_expired`.
+                 * @description Date and time the queue deadline expires, in ISO 8601 UTC. Once it expires, the validation moves to `error` with `error_code` `ttl_expired`. Only on queued validations.
                  * @example 2026-04-30T10:15:00Z
                  */
-                expires_at?: string | null;
+                expires_at?: string;
                 /**
-                 * @description Incremental version used with `If-None-Match` in conditional requests.
+                 * @description Record version for conditional requests with `If-None-Match`. Omitted when it is `0`.
                  * @example 1
                  */
-                etag_version?: number | null;
+                etag_version?: number;
                 /**
-                 * @description Relative reference to the receipt, image or PDF, only when `validation_type` is `ocr`. It is not published when the file is not kept: see `image_retained`.
+                 * @description Relative reference to the receipt, image, or PDF. Only on `ocr` validations with a stored file that was not purged. Availability is in `image_available`.
                  * @example comprobantes/3fa85f64-5717-4562-b3fc-2c963f66afa6.jpg
                  */
-                image_path?: string | null;
+                image_path?: string;
                 /**
-                 * @description `true` when the platform keeps the receipt file; `false` when it does not, because the request sent `retain_image=false` or because the validation was purged. It only appears on validations of type `ocr`.
+                 * @description `true` when the platform keeps the receipt file; `false` when it does not, because the request sent
+                 *     `retain_image=false` or because the validation was purged. It only appears on validations of type
+                 *     `ocr`.
                  *
-                 *     With `false`, `GET /v1/validations/{id}/image` responds with an HTTP status `410` (with `image_not_retained` or `validation_purged` in the body).
+                 *     With `false`, `GET /v1/validations/{id}/image` responds with an HTTP status `410` (with
+                 *     `image_not_retained` or `validation_purged` in the body).
                  * @example true
                  */
                 image_retained?: boolean;
                 /**
+                 * @description `true` when the receipt file can be served at `GET /v1/validations/{id}/image` (also in
+                 *     `links.image`). It always appears.
+                 *
+                 *     With `false`, that route responds with an HTTP status `404` or `410`: the file was not kept, was
+                 *     purged or was deleted due to its age, or the validation is manual and never had a file.
+                 * @example true
+                 */
+                image_available: boolean;
+                /**
                  * Format: date-time
-                 * @description Date and time, in ISO 8601 UTC, when the validation was
-                 *     purged. It only appears on a purged validation, which is left
-                 *     as a tombstone: it keeps the verdict, dates, and
-                 *     `normalized_data.amount`, and loses the file, the CEP, `request_data`, `ocr_result`, and
-                 *     `banxico_result`; its resources respond with an HTTP status
-                 *     `410` (with `validation_purged` in the body).
+                 * @description Date and time of the purge, in ISO 8601 UTC. Only on a
+                 *     purged validation. The tombstone keeps the verdict, dates,
+                 *     `error_code`, and `normalized_data.amount`, without the
+                 *     file, CEP, or request or extraction data.
+                 *
+                 *     Its derived resources respond `410` with
+                 *     `validation_purged`.
                  * @example 2026-10-02T09:30:00Z
                  */
                 purged_at?: string;
                 /**
-                 * @description Fields extracted from the receipt, only when `validation_type`
-                 *     is `ocr`. They are what was read, not what Banxico confirmed:
-                 *     the confirmed data is in `banxico_result`. Each field is
-                 *     emitted twice: with its Spanish name, deprecated, and with its
-                 *     canonical English name; read the English one, because the
-                 *     Spanish names will be removed in the future.
+                 * @description Fields read from the receipt; only on `ocr` validations with
+                 *     an extraction. This is what was read, not what Banxico
+                 *     confirmed, which is in `banxico_result`. Each name appears in
+                 *     English with its deprecated Spanish twin.
+                 *
+                 *     Text, amount, and date fields are `null` when they were not
+                 *     read.
                  */
-                ocr_result?: ({
-                    /** @description Receipt type (`cep`, `estado_cuenta`, `transferencia`, `ilegible`…). */
-                    receipt_type?: string;
-                    /** @description Identifier assigned by the sending bank (tracking key). */
-                    tracking_key?: string;
-                    /** @description Numeric series of up to 7 digits identifying the transfer. It is not unique and may repeat. */
-                    numeric_reference?: string;
+                ocr_result?: {
                     /**
-                     * Format: date
-                     * @description Transfer send date (`YYYY-MM-DD`).
+                     * @description Receipt type read — `spei`: SPEI transfer; `no_spei`: not a SPEI transfer; `ilegible`: could not be read. `null` when not recorded.
+                     * @enum {string|null}
                      */
-                    send_date?: string;
+                    receipt_type?: "spei" | "no_spei" | "ilegible" | null;
+                    /** @description Identifier assigned by the sending bank (tracking key). */
+                    tracking_key?: string | null;
+                    /** @description Numeric series of up to 7 digits identifying the transfer. It is not unique and may repeat. */
+                    numeric_reference?: string | null;
+                    /** @description Transfer send date (`YYYY-MM-DD`). */
+                    send_date?: string | null;
                     /** @description Transfer time (`HH:MM:SS`). */
-                    time?: string;
+                    time?: string | null;
                     /** @description Transfer amount in MXN. */
-                    amount?: number;
+                    amount?: number | null;
                     /** @description Sending bank: name or SPEI code in direct validation, SPEI code read from the receipt in OCR validation. */
-                    sender_bank?: string;
+                    sender_bank?: string | null;
                     /** @description Receiving bank: name or SPEI code in direct validation, SPEI code read from the receipt in OCR validation. */
-                    receiver_bank?: string;
+                    receiver_bank?: string | null;
                     /** @description Sender name. */
-                    sender_name?: string;
+                    sender_name?: string | null;
                     /** @description Beneficiary name. */
-                    beneficiary_name?: string;
+                    beneficiary_name?: string | null;
                     /** @description Receiving account (CLABE, card, or mobile/DiMo). */
-                    beneficiary_account?: string;
+                    beneficiary_account?: string | null;
                     /** @description `true` when the receiving account read is partial (incomplete). */
                     beneficiary_account_is_partial?: boolean;
                     /** @description `true` when the receiving account arrived masked. */
                     beneficiary_account_is_masked?: boolean;
                     /** @description First visible digits of the masked receiving account. */
-                    beneficiary_account_visible_first?: string;
+                    beneficiary_account_visible_first?: string | null;
                     /** @description Last visible digits of the masked receiving account. */
-                    beneficiary_account_visible_last?: string;
+                    beneficiary_account_visible_last?: string | null;
                     /** @description Estimated total length of the receiving account. */
-                    beneficiary_account_total_length_hint?: number;
+                    beneficiary_account_total_length_hint?: number | null;
                     /** @description Sending account (CLABE, card, or mobile/DiMo). */
-                    sender_account?: string;
+                    sender_account?: string | null;
                     /** @description `true` when the sending account read is partial (incomplete). */
                     sender_account_is_partial?: boolean;
                     /** @description `true` when the sending account arrived masked. */
                     sender_account_is_masked?: boolean;
                     /** @description First visible digits of the masked sending account. */
-                    sender_account_visible_first?: string;
+                    sender_account_visible_first?: string | null;
                     /** @description Last visible digits of the masked sending account. */
-                    sender_account_visible_last?: string;
+                    sender_account_visible_last?: string | null;
                     /** @description Estimated total length of the sending account. */
-                    sender_account_total_length_hint?: number;
+                    sender_account_total_length_hint?: number | null;
                     /** @description Payment concept. */
-                    payment_concept?: string;
+                    payment_concept?: string | null;
                     /** @description Other accounts detected in the receipt. */
                     other_accounts_detected?: components["schemas"]["DetectedAccount"][];
-                    /** @description Number of receipts found in the PDF. */
-                    receipts_detected?: number;
+                    /** @description Number of receipts detected in the PDF. `null` for an image or when not recorded. */
+                    receipts_detected?: number | null;
                     /** @description Extraction or normalization confidence score (0–1). */
-                    confidence?: number;
+                    confidence?: number | null;
                     /** @description Confidence score (0–1) per extracted field. */
                     confidence_by_field?: {
                         /** @description Confidence score (0–1) for extracting `sender_bank`. */
-                        sender_bank?: number;
+                        sender_bank?: number | null;
                         /** @description Confidence score (0–1) for extracting `receiver_bank`. */
-                        receiver_bank?: number;
+                        receiver_bank?: number | null;
                         /** @description Confidence score (0–1) for extracting `beneficiary_account`. */
-                        beneficiary_account?: number;
+                        beneficiary_account?: number | null;
                         /** @description Confidence score (0–1) for extracting `sender_account`. */
-                        sender_account?: number;
+                        sender_account?: number | null;
                         /** @description Confidence score (0–1) for extracting `amount`. */
-                        amount?: number;
+                        amount?: number | null;
                         /** @description Confidence score (0–1) for extracting `tracking_key`. */
-                        tracking_key?: number;
+                        tracking_key?: number | null;
                         /** @description Confidence score (0–1) for extracting `send_date`. */
-                        send_date?: number;
+                        send_date?: number | null;
                     } & {
-                        [key: string]: number;
+                        [key: string]: number | null;
                     };
                 } & {
                     [key: string]: unknown;
-                }) | null;
+                };
                 /**
                  * Format: float
-                 * @description OCR score from 0 to 1, only when `validation_type` is `ocr`. It is estimated by the reading process itself and Banxico does not confirm it, so it is not meant for deciding whether to release a payment; `banxico_status` and `account_cross_checked` are for that.
+                 * @description Reading confidence score, from 0 to 1; it accompanies `ocr_result` and is `null` when not recorded. It does not confirm payment: the verdict is in `banxico_status`.
                  * @example 0.94
                  */
                 ocr_confidence?: number | null;
-                /** @description Fields normalized after OCR extraction, or the winning account in `beneficiary_account` when a direct validation sent `candidate_accounts`. A tombstone keeps only the amount here. Each field is emitted twice: with its Spanish name, deprecated, and with its canonical English name; read the English one, because the Spanish names will be removed in the future. */
-                normalized_data?: ({
-                    /** @description Receipt type (`cep`, `estado_cuenta`, `transferencia`, `ilegible`…). */
-                    receipt_type?: string;
+                /**
+                 * @description Normalized fields from the OCR reading; in direct validation
+                 *     with `candidate_accounts`, the winning account and its bank.
+                 *
+                 *     A tombstone keeps only the amount here. Each name appears in
+                 *     English with its deprecated Spanish twin.
+                 *
+                 *     Fields are `null` when they are not recorded or were not
+                 *     resolved.
+                 */
+                normalized_data?: {
+                    /**
+                     * @description Receipt type read — `spei`: SPEI transfer; `no_spei`: not a SPEI transfer; `ilegible`: could not be read. `null` when not recorded.
+                     * @enum {string|null}
+                     */
+                    receipt_type?: "spei" | "no_spei" | "ilegible" | null;
                     /** @description Identifier assigned by the sending bank (tracking key). */
-                    tracking_key?: string;
+                    tracking_key?: string | null;
                     /** @description Numeric series of up to 7 digits identifying the transfer. It is not unique and may repeat. */
-                    numeric_reference?: string;
+                    numeric_reference?: string | null;
                     /**
                      * Format: date
                      * @description Transfer send date (`YYYY-MM-DD`).
                      */
-                    send_date?: string;
+                    send_date?: string | null;
                     /** @description Transfer time (`HH:MM:SS`). */
-                    time?: string;
+                    time?: string | null;
                     /** @description Transfer amount in MXN. */
-                    amount?: number;
+                    amount?: number | string | null;
                     /** @description SPEI code of the sending bank. */
-                    sender_bank_code?: string;
+                    sender_bank_code?: string | null;
                     /** @description Name of the sending bank. */
-                    sender_bank_name?: string;
+                    sender_bank_name?: string | null;
                     /** @description SPEI code of the receiving bank. */
-                    receiver_bank_code?: string;
+                    receiver_bank_code?: string | null;
                     /** @description Name of the receiving bank. */
-                    receiver_bank_name?: string;
+                    receiver_bank_name?: string | null;
                     /** @description Receiving account (CLABE, card, or mobile/DiMo). */
-                    beneficiary_account?: string;
-                    /** @description Receiving account type (`clabe`, `tarjeta`, `celular`). */
-                    beneficiary_account_type?: string;
+                    beneficiary_account?: string | null;
+                    /**
+                     * @description Receiving account type — `clabe`: CLABE; `card`: card; `phone`: mobile phone; `unknown`: not recognized. `null` with no account.
+                     * @enum {string|null}
+                     */
+                    beneficiary_account_type?: "clabe" | "card" | "phone" | "unknown" | null;
                     /** @description `true` when the receiving account arrived masked. */
                     beneficiary_account_is_masked?: boolean;
                     /** @description Sending account (CLABE, card, or mobile/DiMo). */
-                    sender_account?: string;
+                    sender_account?: string | null;
                     /** @description `true` when the sending account arrived masked. */
-                    sender_account_is_masked?: boolean;
+                    sender_account_is_masked?: boolean | null;
                     /** @description First visible digits of the masked sending account. */
-                    sender_account_visible_first?: string;
+                    sender_account_visible_first?: string | null;
                     /** @description Last visible digits of the masked sending account. */
-                    sender_account_visible_last?: string;
+                    sender_account_visible_last?: string | null;
                     /** @description Sender name. */
-                    sender_name?: string;
+                    sender_name?: string | null;
                     /** @description Beneficiary name. */
-                    beneficiary_name?: string;
+                    beneficiary_name?: string | null;
                     /** @description Payment concept. */
-                    payment_concept?: string;
+                    payment_concept?: string | null;
                     /** @description Extraction or normalization confidence score (0–1). */
-                    confidence?: number;
+                    confidence?: number | null;
                 } & {
                     [key: string]: unknown;
-                }) | null;
-                /** @description Normalization warnings present. They can explain an unexpected `not_found` result. If a warning mentions an account, it shows only its last 4 digits. */
-                normalization_warnings?: string[] | null;
+                };
+                /** @description Processing warnings, without duplicates and in the language in which they were generated. It only appears when there are any. They can explain an unexpected `not_found`. */
+                normalization_warnings?: string[];
                 /**
-                 * @description Earlier validation that confirmed this transfer in the
-                 *     same account, never another account. It appears only with a
-                 *     `valid` or `returned` validation with the same tracking key.
-                 *     When the earlier receipt matches this transfer, its result
-                 *     is reused without re-querying Banxico: a return (`returned`)
-                 *     always; a `valid` only when confirmed under an hour ago.
-                 *     `normalization_warnings` notes the reuse.
+                 * @description Earlier validation from the same organization that confirmed
+                 *     the same tracking key; it only appears when a `valid` or
+                 *     `returned` one exists. It helps avoid releasing two orders
+                 *     for one payment, but does not confirm that the amount or the
+                 *     account match.
+                 *
+                 *     Its result is reused without querying Banxico when it
+                 *     describes this transfer: `returned` always and `valid`
+                 *     within its validity, 60 minutes by default;
+                 *     `normalization_warnings` notes it.
                  */
                 duplicate_of?: {
                     /**
@@ -3840,18 +3942,76 @@ export interface components {
                     id: string;
                     /**
                      * Format: date-time
-                     * @description Creation date and time of the earlier validation, in ISO 8601 UTC.
+                     * @description Date and time the earlier validation was created, in ISO 8601 UTC. `null` when it was not recorded.
                      * @example 2026-10-01T15:04:05Z
                      */
-                    created_at: string;
+                    created_at: string | null;
                 };
                 /**
-                 * @description Conflict between the sent account and the image account. It
-                 *     only appears on `ocr` validations, when `beneficiary_account`
-                 *     was sent and the image shows another account. The sent account
-                 *     prevails and is the one queried at Banxico; the field does not
-                 *     change the verdict. It carries only the last 4 digits, and the
-                 *     conflict is added to `normalization_warnings`.
+                 * @description Earlier validation that this one corrects, when it was sent with `source_validation_id`. It only
+                 *     appears on the correction; the original returns this validation in its `corrected_to`.
+                 */
+                corrected_from?: {
+                    /**
+                     * Format: uuid
+                     * @description Identifier of the original validation.
+                     * @example 3fa85f64-5717-4562-b3fc-2c963f66afa6
+                     */
+                    id: string;
+                    /**
+                     * Format: date-time
+                     * @description Date and time the original validation was created, in ISO 8601 UTC. `null` when the original no longer exists.
+                     * @example 2026-10-01T15:04:05Z
+                     */
+                    created_at: string | null;
+                };
+                /**
+                 * @description Most recent direct correction of this validation; only in
+                 *     the detail view and when it exists and is not withdrawn.
+                 */
+                corrected_to?: {
+                    /**
+                     * Format: uuid
+                     * @description Identifier of the most recent correction.
+                     * @example 3fa85f64-5717-4562-b3fc-2c963f66afa6
+                     */
+                    id: string;
+                    /**
+                     * Format: date-time
+                     * @description Date and time the correction was created, in ISO 8601 UTC. `null` when not recorded.
+                     * @example 2026-10-01T15:04:05Z
+                     */
+                    created_at: string | null;
+                };
+                /**
+                 * @description Visible digits of the beneficiary account when the receipt
+                 *     hides it. It only appears with a masked account. The full
+                 *     account is never reconstructed here.
+                 */
+                masked_account?: {
+                    /**
+                     * @description Visible digits at the start of the account, or `null` when the receipt shows none before the mask.
+                     * @example 0121
+                     */
+                    visible_first: string | null;
+                    /**
+                     * @description Visible digits at the end of the account, or `null` when the receipt shows none after the mask.
+                     * @example 3413
+                     */
+                    visible_last: string | null;
+                    /**
+                     * @description Deduced number of digits in the account. `null` when the receipt does not allow deducing it.
+                     * @example 18
+                     */
+                    total_length_hint: number | null;
+                };
+                /**
+                 * @description Conflict between the sent account and the receipt account;
+                 *     only on `ocr` validations with `beneficiary_account` sent.
+                 *
+                 *     The sent account prevails and is the one queried; it carries
+                 *     only the last 4 digits of each. It does not change the
+                 *     verdict.
                  */
                 account_conflict?: {
                     /**
@@ -3860,51 +4020,48 @@ export interface components {
                      */
                     sent_last4: string;
                     /**
-                     * @description Last 4 digits of the account shown in the image (the visible ones, 3 or 4, if it is masked).
+                     * @description Last 4 digits of the account shown on the receipt; when it is masked, the visible digits at the end.
                      * @example 9012
                      */
                     read_last4: string;
                 };
                 /**
-                 * @description Fields the receipt shows cut off with an ellipsis. It only
-                 *     appears on `ocr` validations, when there is at least one. The
-                 *     field value never carries the ellipsis: it holds only the
-                 *     visible part, or is empty when the cut is in the middle or the
-                 *     field is the amount, the date, or the time. A cut-off tracking
-                 *     key is not queried at Banxico (`error_code`
-                 *     `tracking_key_truncated` when there is no reference either),
-                 *     and a cut-off reference is discarded. Each field is also added
-                 *     to `normalization_warnings`.
+                 * @description Fields the receipt shows cut off with an ellipsis; only on
+                 *     `ocr` validations with at least one. The value never carries
+                 *     the ellipsis: it is `null` when the cut is in the middle or
+                 *     affects the amount, date, or time.
+                 *
+                 *     A cut-off key is not queried (`tracking_key_truncated` with
+                 *     no reference) and a cut-off reference is discarded.
                  */
                 truncated_fields?: {
                     /**
-                     * @description Name of the cut-off field, as it appears in `normalized_data`.
+                     * @description Cut-off field. `tracking_key`: tracking key; `numeric_reference`: numeric reference; `sender_name`: sender; `beneficiary_name`: beneficiary; `payment_concept`: payment concept; `sender_bank`: sending bank; `receiver_bank`: receiving bank; `amount`: amount; `send_date`: send date; `time`: time.
                      * @example tracking_key
+                     * @enum {string}
                      */
-                    field: string;
+                    field: "tracking_key" | "numeric_reference" | "sender_name" | "beneficiary_name" | "payment_concept" | "sender_bank" | "receiver_bank" | "amount" | "send_date" | "time";
                     /**
-                     * @description Where the ellipsis is, at the start, in the middle, or at the end of the value.
+                     * @description Where the ellipsis is: `start` at the beginning, `middle` in the middle, or `end` at the end of the value.
                      * @enum {string}
                      */
                     position: "start" | "middle" | "end";
                     /**
-                     * @description Visible text before the ellipsis, only when `position` is `middle`.
+                     * @description Visible text before the ellipsis. `null` when `position` is not `middle`.
                      * @example null
                      */
                     head: string | null;
                     /**
-                     * @description Visible text after the ellipsis, only when `position` is `middle`.
+                     * @description Visible text after the ellipsis. `null` when `position` is not `middle`.
                      * @example null
                      */
                     tail: string | null;
                 }[];
                 /**
-                 * @description Which of the `candidate_accounts` sent won. It only appears
-                 *     when the request carried that list and one of the accounts
-                 *     matched the transfer. The full account is in
-                 *     `normalized_data.beneficiary_account`; this object says which
-                 *     position of the list it is, so it can be correlated without
-                 *     comparing accounts. It does not change the verdict.
+                 * @description Account from `candidate_accounts` that won; it only appears
+                 *     when the request carried that list and one matched. The full
+                 *     account is in `normalized_data.beneficiary_account`. It does
+                 *     not change the verdict.
                  */
                 candidate_match?: {
                     /**
@@ -3919,36 +4076,80 @@ export interface components {
                     account_last4: string;
                 };
                 /**
-                 * @description `true` when the account queried at Banxico is the client's:
-                 *     the account sent in `beneficiary_account`, one of the
-                 *     `candidate_accounts`, or a beneficiary's account. With
-                 *     `false`, a `valid` confirms the transfer exists, but not that
-                 *     it was paid to the expected account: compare
-                 *     `banxico_result.beneficiaryAccount` with that account before
-                 *     releasing it. It does not change the verdict.
+                 * @description `true` when the account queried is the one sent, a
+                 *     candidate, or an active beneficiary's; in direct validation
+                 *     it is always `true`. Omitted in OCR while the account is not
+                 *     yet resolved.
+                 *
+                 *     With `false`, a `valid` does not prove payment to the
+                 *     expected account; the comparison uses
+                 *     `banxico_result.beneficiaryAccount`.
                  * @example true
                  */
                 account_cross_checked?: boolean;
-                /** @description Whether the beneficiary account is masked in the receipt, be it a CLABE, a card or a phone number. It is included only when it is `true`, and only when `validation_type` is `ocr`. */
-                is_masked?: boolean | null;
+                /** @description `true` when the beneficiary account arrived masked in the receipt. Omitted otherwise. */
+                is_masked?: boolean;
                 /**
-                 * @description Data returned by Banxico, with `_payment_status`; `null` when
-                 *     Banxico returned no data.
-                 *
-                 *     `_send_date`: date Banxico found the payment with when not the sent
-                 *     one. `used`, `requested` and `reason` are the found date, the
-                 *     queried date and the motive. Values of `reason`:
-                 *     `clave_embedded_date`: another date in the key; `cutoff_18h`:
-                 *     near the 18:00 cutoff; `dia_operacion`: operation date on the
-                 *     receipt; `future_date`: next business day on the receipt;
-                 *     `date_retry`: no usable date, or the payment did not show up with
-                 *     the sent one.
-                 *
-                 *     Twins: `_send_date` and `tracking_key_status`.
+                 * @description Data returned by Banxico; omitted when it returned no data.
+                 *     CEP fields only appear when there is a receipt, and may be
+                 *     empty when the CEP does not carry the data.
                  */
-                banxico_result?: ({
+                banxico_result?: {
+                    /** @description Official payment status the last time it was queried. It only appears when Banxico reported it; its absence does not mean that the payment is settled. */
+                    _payment_status?: {
+                        /**
+                         * @description Status code — `liquidado`: Settled; `en_proceso`: In progress; `cancelado`: Canceled;
+                         *     `rechazado`: Rejected; `en_proceso_devolucion`: Return in progress; `devuelto`: Returned;
+                         *     `desconocido`: Unrecognized status.
+                         * @example liquidado
+                         * @enum {string}
+                         */
+                        code: "liquidado" | "en_proceso" | "cancelado" | "rechazado" | "en_proceso_devolucion" | "devuelto" | "desconocido";
+                        /**
+                         * @description Status text as Banxico reports it, in Spanish.
+                         * @example Liquidado
+                         */
+                        label: string;
+                        /**
+                         * @description `true` when the transfer counts as settled.
+                         * @example true
+                         */
+                        settled: boolean;
+                        /**
+                         * @description `true` when the transfer was returned or is being returned.
+                         * @example false
+                         */
+                        reversed: boolean;
+                        /**
+                         * Format: date-time
+                         * @description Date and time the payment status was checked, in ISO 8601 UTC.
+                         * @example 2026-10-02T09:30:00Z
+                         */
+                        checked_at: string;
+                    };
+                    /** @description Date with which Banxico found the payment. It only appears when it differs from the one sent. */
+                    _send_date?: {
+                        /**
+                         * @description Date with which the payment was found.
+                         * @example 2025-03-18
+                         */
+                        used: string;
+                        /**
+                         * @description Date used in the first query.
+                         * @example 2025-03-15
+                         */
+                        requested: string;
+                        /**
+                         * @description Reason for the date change — `clave_embedded_date`: Another date in the tracking key;
+                         *     `cutoff_18h`: Close to the 18:00 cutoff; `dia_operacion`: Operation date on the receipt;
+                         *     `future_date`: Next business day on the receipt; `date_retry`: Date not usable or with no payment.
+                         * @example cutoff_18h
+                         * @enum {string}
+                         */
+                        reason: "clave_embedded_date" | "cutoff_18h" | "dia_operacion" | "future_date" | "date_retry";
+                    };
                     /**
-                     * @description SPEI business day that Banxico assigned to the operation, as reported by the CEP (`YYYY-MM-DD`), in Mexico central time. It can differ from the sending date: what is sent from 18:00 on, on a Saturday, on a Sunday, or on a non-business day operates on the next business day.
+                     * @description SPEI business day of the operation according to the CEP (`YYYY-MM-DD`), in Mexico central time. It can differ from the send date: from 18:00 on, on a weekend, or on a non-business day it operates on the next business day.
                      * @example 2025-03-15
                      */
                     operationDate?: string;
@@ -3968,7 +4169,7 @@ export interface components {
                     digitalSignature?: string;
                     /** @description Serial number of the digital certificate Banxico used to seal the CEP. */
                     certificateNumber?: string;
-                    /** @description Original data string of the operation (`cadenaCDA`): the 47 fields the institution sent to Banxico, pipe-separated, including both dates (operation and capture) and the payment type. Lets the CEP be audited without requesting it again. */
+                    /** @description Original data string of the operation (`cadenaCDA`): the 47 fields the institution sent to Banxico, separated by `|`, including both dates (operation and capture) and the payment type. Lets the CEP be audited without requesting it again. */
                     cadenaCda?: string;
                     /**
                      * @description Sending bank of the operation, as identified by the CEP.
@@ -3992,7 +4193,7 @@ export interface components {
                     beneficiaryName?: string;
                     /** @description Beneficiary's account type (e.g. CLABE or card), as reported by the CEP. */
                     beneficiaryAccountType?: string;
-                    /** @description Beneficiary's account number, as reported by the CEP. Unmasked in this resource (a private lookup, owned by the validation's account). Outgoing webhooks DO mask it to the last 4 digits in `banxico_confirmed.beneficiaryAccount` (see the webhooks guide). */
+                    /** @description Beneficiary's account number, as reported by the CEP, unmasked in this resource. Outgoing webhooks mask it to the last 4 digits in `banxico_confirmed.beneficiaryAccount`. */
                     beneficiaryAccount?: string;
                     /** @description Beneficiary's RFC (Mexican tax ID), as reported by the CEP. */
                     beneficiaryRfc?: string;
@@ -4011,62 +4212,81 @@ export interface components {
                     paymentConcept?: string;
                 } & {
                     [key: string]: unknown;
-                }) | null;
+                };
                 /**
-                 * @description Human-readable error message when terminal.
+                 * @description Human-readable failure message. It only appears when the validation closed with a message.
                  * @example Banxico no respondió tras tres intentos.
                  */
-                error_message?: string | null;
+                error_message?: string;
                 /**
-                 * @description Stable code of the terminal error, when there is one. After
-                 *     `not_found`, diagnosis may pinpoint the failing field:
-                 *     identity, account, amount, both, or the payment without
-                 *     isolating the field. A diagnosis does not change the verdict
-                 *     or prove payment. Without a conclusive response, the field
-                 *     remains `null`. Two codes do not come from diagnosis:
-                 *     `tracking_key_truncated` (the receipt shows the tracking key
-                 *     cut off and there is no reference; Banxico is not queried and
-                 *     there are no retries) and `other_account_exists` (there is no
-                 *     payment to the sent account, but there is one to another
-                 *     account shown on the receipt; which one is not disclosed).
+                 * @description Stable failure code, when recorded; omitted with no code.
+                 *     After `not_found` it can point to identity, account, or
+                 *     amount without changing the verdict or proving payment.
+                 *
+                 *     `tracking_key_truncated` and `other_account_exists` do not
+                 *     come from diagnosis: with the first, Banxico is not queried
+                 *     and there are no retries, and with the second, the other
+                 *     account is not disclosed.
                  */
-                error_code?: components["schemas"]["ValidationErrorCode"] | null;
+                error_code?: components["schemas"]["ValidationErrorCode"];
                 /**
-                 * @description Bulk import job identifier, when applicable.
+                 * @description Per-field errors of the terminal failure, only when present:
+                 *     a list of objects with the canonical field and the typed
+                 *     code, without values. A field may carry more than one code.
+                 */
+                field_errors?: {
+                    /**
+                     * @description Canonical name of the field that failed.
+                     * @example beneficiary_account
+                     */
+                    field: string;
+                    /**
+                     * @description Typed error code for that field. It never includes the submitted value.
+                     * @example account_unresolvable
+                     */
+                    code: string;
+                }[];
+                /**
+                 * @description Bulk import job identifier. Only on batch validations.
                  * @example 318
                  */
-                batch_id?: number | null;
+                batch_id?: number;
                 /**
-                 * @description Position within the job, starting at 1.
+                 * @description Row position within the job, starting at `0`. `null` when not recorded.
                  * @example 12
                  */
                 batch_position?: number | null;
-                /** @description Full retry cycle state. Always present; if retries are not active, `enabled` is `false` and policy fields are `null`. Bulk import rows always have `enabled` equal to `false`. */
-                retry_state?: components["schemas"]["RetryStateFull"];
+                /** @description Full retry cycle state; always present. With no policy, `enabled` is `false` and the policy fields are `null`. Batch validations have no retries. */
+                retry_state: components["schemas"]["RetryStateFull"];
             };
             /** @description Related links (JSON:API `links`). */
             links?: {
                 /**
-                 * @description Canonical link to the validation details.
+                 * @description Link to the validation detail. It only appears alongside `cep_xml`, `cep_pdf`, or `image`.
                  * @example /v1/validations/3fa85f64-5717-4562-b3fc-2c963f66afa6
                  */
                 self?: string;
                 /**
-                 * @description URL of the CEP in XML format. It only appears when `banxico_status` is `valid`, or is `returned` with a receipt, and the validation was not purged; otherwise the `links` object is omitted.
-                 * @example /v1/validations/a1b2c3d4-e5f6-4890-abcd-ef0123456789/cep?format=xml
+                 * @description URL of the CEP in XML format. Only with `banxico_status` `valid` or `returned`, the XML stored, and not purged.
+                 * @example /v1/validations/3fa85f64-5717-4562-b3fc-2c963f66afa6/cep?format=xml
                  */
-                cep_xml?: string | null;
+                cep_xml?: string;
                 /**
-                 * @description URL of the CEP in PDF format. It only appears when `cep_xml` appears and the PDF is stored; an older validation can have the XML without the PDF.
-                 * @example /v1/validations/a1b2c3d4-e5f6-4890-abcd-ef0123456789/cep?format=pdf
+                 * @description URL of the CEP in PDF format. Only when `cep_xml` appears and the PDF is stored; an older validation can have the XML without the PDF.
+                 * @example /v1/validations/3fa85f64-5717-4562-b3fc-2c963f66afa6/cep?format=pdf
                  */
-                cep_pdf?: string | null;
+                cep_pdf?: string;
+                /**
+                 * @description URL of the uploaded receipt, image or PDF. It only appears when `image_available` is `true`.
+                 * @example /v1/validations/3fa85f64-5717-4562-b3fc-2c963f66afa6/image
+                 */
+                image?: string;
             };
         };
         /** @description Asynchronous response from `POST /v1/validate?async=1` and `POST /v1/validate-ocr?async=1`, and from the same operations without `?async=1` when the Banxico query takes longer than 45 seconds. Contains the queued validation and the data needed to retrieve its result from `GET /v1/validations/{id}`. */
         ValidationQueued: {
             /** @description JSON:API wrapper for the queued resource. */
-            data?: components["schemas"]["JsonApiResourceBase"] & {
+            data: components["schemas"]["JsonApiResourceBase"] & {
                 /**
                  * @description JSON:API resource type. Always `validation`.
                  * @example validation
@@ -4086,31 +4306,64 @@ export interface components {
                      * @description UUID of the validation (identical to `data.id`).
                      * @example 3fa85f64-5717-4562-b3fc-2c963f66afa6
                      */
-                    validation_id?: string;
+                    validation_id: string;
                     /**
-                     * @description Immediate status after queuing: `queued` with `?async=1` and `processing` when the Banxico query had already started and took longer than 45 seconds (`meta.async_reason` is `sync_deadline`).
+                     * @description Status on response: `queued` with `?async=1` and `processing` on handoff for taking over 45 seconds (`meta.async_reason` is `sync_deadline`).
                      * @example queued
                      * @enum {string}
                      */
-                    status?: "queued" | "processing";
+                    status: "queued" | "processing";
                     /**
-                     * @description Initial resource version for conditional polling with `If-None-Match`. Sending it as an ETag avoids unnecessary responses when the status has not changed.
+                     * @description Number of record transitions on response: `0` with `?async=1`, and the real version on handoff for taking over 45 seconds.
                      * @example 0
                      */
-                    etag_version?: number;
-                    enqueued_at?: components["schemas"]["TimestampUTC"];
-                    expires_at?: components["schemas"]["TimestampUTC"];
-                    /** @description Automatic retry cycle state at queue time. Always present; if neither a body `retry_policy` nor a user default policy was provided, `enabled=false` and policy fields are `null`. */
-                    retry_state?: components["schemas"]["RetryStateFull"];
+                    etag_version: number;
+                    /** @description Date and time of queueing, in ISO 8601 UTC. */
+                    enqueued_at: components["schemas"]["TimestampUTC"];
+                    /** @description Date and time the processing deadline expires, in ISO 8601 UTC. One hour after queueing by default. */
+                    expires_at: components["schemas"]["TimestampUTC"];
+                    /** @description Initial retry cycle state. Always present: with no effective policy, `enabled=false` and the policy fields `null`; with explicit `enabled=false`, `0`, `0`, and an empty list. */
+                    retry_state: components["schemas"]["RetryStateFull"];
                     /**
                      * @description Reference of your own sent in the request (`client_ref`), returned as sent. It only appears when the request included it.
                      * @example orden-4812
                      */
                     client_ref?: string;
+                    /** @description Earlier validation that this one corrects. It only appears when the request sent `source_validation_id`. */
+                    corrected_from?: {
+                        /**
+                         * Format: uuid
+                         * @description Identifier of the original validation.
+                         * @example 3fa85f64-5717-4562-b3fc-2c963f66afa6
+                         */
+                        id: string;
+                        /**
+                         * Format: date-time
+                         * @description Creation date and time of the original validation, in ISO 8601 UTC; `null` when the original no longer exists.
+                         * @example 2026-10-01T15:04:05Z
+                         */
+                        created_at: string | null;
+                    };
                 };
             };
             /** @description Control metadata for the polling flow. */
-            meta?: {
+            meta: {
+                /**
+                 * @description Veriko version that processed the request.
+                 * @example 1.422.0
+                 */
+                version: string;
+                /**
+                 * @description API route version.
+                 * @example v1
+                 */
+                api_version: string;
+                /**
+                 * @description Unique request identifier, 24 hexadecimal characters.
+                 * @example a1b2c3d4e5f66f5e4d3c2b1a
+                 */
+                request_id: string;
+                datetime: components["schemas"]["DatetimeMeta"];
                 field_names_notice?: components["schemas"]["FieldNamesNotice"];
                 quota?: components["schemas"]["QuotaSnapshot"];
                 /**
@@ -4120,10 +4373,10 @@ export interface components {
                  */
                 async_reason?: "sync_deadline";
                 /**
-                 * @description Recommended seconds to wait before the first poll to `GET /v1/validations/{id}`. Polling before this interval can trigger the request limit.
+                 * @description Number of seconds of recommended wait before querying `GET /v1/validations/{id}`: `2` by default with `?async=1`, and `15` on handoff for taking over 45 seconds.
                  * @example 2
                  */
-                next_poll_after_seconds?: number;
+                next_poll_after_seconds: number;
                 /**
                  * @description `true` when the validation belongs to the playground. Field reserved for compatibility: current asynchronous responses omit it, because the playground does not queue validations.
                  * @example false
@@ -4135,29 +4388,53 @@ export interface components {
         OcrValidationRequest: {
             /**
              * Format: byte
-             * @description Receipt encoded in base64, as an image or a PDF. If `image_url` is also provided, only `image_url` is considered. Accepted formats: JPEG, PNG, WebP, or a PDF of 1 to 3 pages. Maximum size: `12 MB`. Maximum dimensions of an image: `12000px` per side. Accepts the `data:image/...;base64,` or `data:application/pdf;base64,` prefix.
+             * @description Receipt in base64, image or PDF, with optional
+             *     `data:image/...;base64,` or `data:application/pdf;base64,`
+             *     prefix. JPEG, PNG, WebP, or a 1-to-3-page PDF; current maximum
+             *     of 12 MB and 12000 px per side, by default.
+             *
+             *     Empty counts as not sent. If a non-empty `image_url` also
+             *     arrives, only `image_url` is considered.
              * @example iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==
              */
             image?: string;
             /**
              * Format: uri
-             * @description Public HTTPS URL of the receipt. It follows the same format and size limits as `image`: JPEG, PNG, WebP, or a PDF of 1 to 3 pages, up to `12 MB`. An `http` URL returns HTTP status `422` (with `invalid_url_scheme` in the body), and a redirect to `http` is not followed.
+             * @description Public HTTPS URL of the receipt, with the same format and size
+             *     limits as `image`. Empty counts as not sent. An `http` URL
+             *     responds `422` with `invalid_url_scheme` as a field error; a
+             *     redirect to `http` is not followed.
+             *
+             *     A rejected download responds `422` with
+             *     `image_url_ssrf_blocked`, `image_url_unreachable`,
+             *     `image_url_too_large`, or `image_url_too_many_redirects`.
              * @example https://storage.example.com/receipts/comprobante-2025-03.jpg
              */
             image_url?: string;
             /**
-             * @description Receiving account for the transfer. Accepts a CLABE (18 digits), a card (16 digits), or a DiMo phone (10 digits). It cannot be sent together with `candidate_accounts`: sending both returns `422`.
-             * @example 012180004412345678
+             * @description Receiving account: CLABE (18 digits), card (16), or DiMo phone
+             *     (10), with spaces or hyphens between digits if desired. Optional:
+             *     without it, the account read from the receipt is used; with it,
+             *     the sent one wins. With `candidate_accounts` it responds
+             *     `422`.
+             * @example 012180000000000002
              */
             beneficiary_account?: string;
             /**
-             * @description Accounts among which the receiving one is, when it is not known. It
-             *     replaces `beneficiary_account`: sending both returns `422`. Between 2
-             *     and 10 accounts, CLABE (18 digits), card (16) or DiMo phone (10),
-             *     with a valid check digit and no repeats.
+             * @description Accounts among which the receiving one is, instead of
+             *     `beneficiary_account`; together they respond `422` with
+             *     `account_and_candidates_mutually_exclusive`. From 2 up to
+             *     the current maximum (3 by default, never over 10; an excess
+             *     reports `meta.max`): CLABE, card, or DiMo phone, no repeats.
+             *
+             *     It takes priority over the account read. It costs a single quota unit; the winner
+             *     travels in full in
+             *     `normalized_data.beneficiary_account` and `candidate_match`
+             *     reports its position. An invalid list responds `422` with
+             *     `candidate_accounts_invalid`.
              * @example [
-             *       "012180004412345678",
-             *       "002010077777777771"
+             *       "012180000000000002",
+             *       "002010000000000001"
              *     ]
              */
             candidate_accounts?: string[];
@@ -4177,141 +4454,212 @@ export interface components {
              * @example false
              */
             recipient_is_bank: boolean;
-            /** @description Automatic retry policy for this validation. If omitted, the policy configured at `PUT /v1/users/me/retry-policy` is used. Retries do not consume validation quota. */
+            /**
+             * @description Automatic retry policy for this validation. Omitted, `null`, or
+             *     not an object: the active stored policy applies, when there is
+             *     one; if it hits the current caps, it is silently disabled for
+             *     this validation.
+             *
+             *     With `enabled=false`, the rest is ignored. Retries do not consume
+             *     quota.
+             */
             retry_policy?: components["schemas"]["RetryPolicy"];
             /**
-             * @description Reference of your own that is returned as sent in the validation, in its webhooks, and as an exact filter of `GET /v1/validations`. Text of 1 to 64 characters, without line breaks or emoji; it is trimmed before being stored. A value that does not comply is rejected with `422` (`invalid_client_ref`). It must not contain personal data.
+             * @description Reference of your own that returns in the validation, in its webhooks, and as an exact filter of `GET /v1/validations`. Text of 1 to 64 characters, without line breaks or emoji; trimmed before being stored. Absent or `null` is not stored; an invalid value responds `422` with `invalid_client_ref`. No personal data.
              * @example orden-4812
              */
             client_ref?: string;
             /**
-             * @description `true` when the platform keeps the receipt file after validation.
-             *     It is the default. With `false`, the file is deleted when the
-             *     validation ends; the verdict and the extracted data are kept. With
-             *     `false`, the validation publishes `image_retained=false` and `GET
-             *     /v1/validations/{id}/image` responds `410` (`image_not_retained`).
-             *     It also applies with `?async=1`. A non-boolean value is rejected
-             *     with `422` (`invalid_retain_image`).
+             * @description `true` when the platform keeps the receipt after validation; it
+             *     is the default, also with `null` or absent. With `false` the file
+             *     is deleted at the end, `image_retained` becomes `false` and the
+             *     image responds `410` with `image_not_retained`; the verdict is
+             *     kept. It also applies with `?async=1`.
+             *
+             *     `0`, `1`, `"true"`, `"false"`, `"1"`, and `"0"` are also
+             *     accepted. Any other value responds `422` with
+             *     `invalid_retain_image`.
              * @default true
              * @example false
              */
             retain_image: boolean;
         } | unknown | unknown;
-        /** @description Summary retry cycle state with configuration represented as `null`. */
+        /** @description Summarized retry cycle state, with the policy fields set to `null`. */
         RetryStateCompact: {
             /**
-             * @description `true` when the validation has retries configured, even if its cycle has already ended (`terminal_state`).
+             * @description `true` when the validation has retries configured, even if its cycle has already ended.
              * @example true
              */
-            enabled?: boolean;
+            enabled: boolean;
             /**
-             * @description Always `null` in the summary shape.
+             * @description Maximum number of retries in the policy. Always `null` in this summarized shape.
              * @example null
              */
-            max_retries?: number | null;
+            max_retries: number | null;
             /**
-             * @description Always `null` in the summary shape.
+             * @description Number of seconds between retries in the policy. Always `null` in this summarized shape.
              * @example null
              */
-            interval_seconds?: number | null;
+            interval_seconds: number | null;
             /**
-             * @description Always `null` in the summary shape.
+             * @description Outcomes that trigger a retry under the policy. Always `null` in this summarized shape.
              * @example null
              */
-            outcomes?: string[] | null;
+            outcomes: string[] | null;
             /**
              * @description Number of retries completed so far.
              * @example 2
              */
-            attempts_completed?: number;
-            /** @description Date of the next retry; `null` when none is scheduled. */
-            next_attempt_at?: components["schemas"]["TimestampUTC"] | null;
-            /** @description Date when a retry produced `valid`; `null` until that occurs. */
-            resolved_at?: components["schemas"]["TimestampUTC"] | null;
-            /** @description Date when attempts were exhausted; `null` until that occurs. */
-            exhausted_at?: components["schemas"]["TimestampUTC"] | null;
-            /** @description Cycle cancellation date; `null` until that occurs. */
-            cancelled_at?: components["schemas"]["TimestampUTC"] | null;
+            attempts_completed: number;
             /**
-             * @description Cycle state: `pending`, `resolved`, `exhausted`, or `cancelled`. It is `null` when the validation has no retry cycle.
+             * @description Date and time of the next retry, in ISO 8601 UTC. `null` when none is scheduled.
+             * @example null
+             */
+            next_attempt_at: components["schemas"]["TimestampUTC"] | null;
+            /**
+             * @description Date and time when a retry produced a final outcome (`valid`, `invalid`, or `returned`), in ISO 8601 UTC.
+             *     `null` until that occurs.
+             * @example null
+             */
+            resolved_at: components["schemas"]["TimestampUTC"] | null;
+            /**
+             * @description Date and time when retries were exhausted, in ISO 8601 UTC. `null` until that occurs.
+             * @example null
+             */
+            exhausted_at: components["schemas"]["TimestampUTC"] | null;
+            /**
+             * @description Date and time the cycle was cancelled, in ISO 8601 UTC. `null` until that occurs.
+             * @example null
+             */
+            cancelled_at: components["schemas"]["TimestampUTC"] | null;
+            /**
+             * @description Cycle state — `pending`: With a retry scheduled; `resolved`: With a final outcome; `exhausted`: No
+             *     retries left; `cancelled`: Cancelled. `null` when there is no cycle, it no longer continues, or an
+             *     attempt is under way.
              * @example pending
              * @enum {string|null}
              */
-            terminal_state?: "pending" | "resolved" | "exhausted" | "cancelled" | null;
+            terminal_state: "pending" | "resolved" | "exhausted" | "cancelled" | null;
         };
-        /** @description Summary JSON:API resource for a validation in the account history. */
-        PublicValidationListItem: {
-            /** @enum {string} */
+        /** @description Summary JSON:API resource for a validation in the active organization history. */
+        PublicValidationListItem: WithRequired<components["schemas"]["JsonApiResourceBase"], "type" | "id"> & {
+            /**
+             * @description JSON:API resource type. Always `validation`.
+             * @enum {string}
+             */
             type: "validation";
-            /** Format: uuid */
+            /**
+             * Format: uuid
+             * @description Validation identifier.
+             */
             id: string;
-            /** @description Data shown in the validation history. */
+            /** @description Validation data in the history; `purged_at`, `client_ref`, and `normalization_warnings` only appear when they apply. */
             attributes: {
-                /** @description Counterparty bank name. It first uses the stored `receiver_bank_name` or `sender_bank_name`; if absent, it tries to resolve the receiver or sender code. If resolution also fails, it returns the stored value when it is not a numeric code, or `Unidentified bank` (in Spanish, `Banco no identificado`). */
-                bank_name?: string;
-                /** @description Canonical Banxico key (3-5 digits) of the counterparty bank, resolved by the domain authority. `null` when the bank could not be resolved. Additive to `bank_name`: it is used to resolve resources/avatars by key, never by the visible name. */
-                bank_code?: string | null;
-                /** @description Registered beneficiary label, when available. */
-                beneficiary_label?: string | null;
-                /** @description Transfer amount in Mexican pesos (MXN). */
-                amount?: number | null;
-                /** @description Identifier assigned by the sending bank of the transfer (tracking key). */
-                tracking_key?: string;
-                /** @description Numeric series of up to 7 digits that identifies the transfer. It is not unique and may repeat. */
-                numeric_reference?: string;
-                /** @description CLABE, card, or mobile number that received the transfer. */
-                beneficiary_account?: string;
                 /**
-                 * @description Lifecycle state — `queued`: Awaiting processing; `processing`: In progress; `valid`: The CEP was found and matches; `not_found`: Banxico cannot find the operation; `cep_unavailable`: Banxico recognizes the transaction but the CEP is not available; `invalid`: Banxico did not return a recognizable verdict; `returned`: the transfer was settled and later returned; `failed`: The validation stopped because of a problem in the data sent; `error`: The validation stopped because of a service failure.
+                 * @description Bank name, from the current or historical catalog: the receiver is checked first, then the sender. When unrecognized, it reads `Unidentified bank` (in Spanish, `Banco no identificado`); never free text.
+                 * @example BBVA MEXICO
+                 */
+                bank_name: string;
+                /**
+                 * @description Current Banxico key of the resolved bank, 4 or 5 digits; the receiver is checked first, then the sender. `null` when no current bank is recognized, including with a historical name in `bank_name`.
+                 * @example 40012
+                 */
+                bank_code: string | null;
+                /** @description Label of the active beneficiary whose account matches the transfer's. `null` when there is no match. */
+                beneficiary_label: string | null;
+                /**
+                 * @description Transfer amount in Mexican pesos (MXN). It comes from the normalized or sent value; `null` when no numeric amount is recorded.
+                 * @example 15000.5
+                 */
+                amount: number | null;
+                /** @description Identifier assigned by the sending bank of the transfer (tracking key). Empty string when none was recorded. */
+                tracking_key: string;
+                /**
+                 * @description Numeric series of up to 7 digits that identifies the transfer. It is not unique and may repeat. Empty string when none was recorded.
+                 * @example 1234567
+                 */
+                numeric_reference: string;
+                /** @description CLABE, card, or mobile number that received the transfer. It may be masked or partial, as recorded; empty string when none was recorded. */
+                beneficiary_account: string;
+                /**
+                 * @description Lifecycle state. `queued`: awaiting processing; `processing`: in progress; `valid`: CEP found and
+                 *     matching; `not_found`: payment not found; `cep_unavailable`: transaction recognized, CEP unavailable.
+                 *
+                 *     `invalid`: unrecognized response or non-matching CEP; `returned`: settled and later returned;
+                 *     `failed`: stopped because of the data sent; `error`: stopped because of a service failure.
+                 * @example valid
                  * @enum {string}
                  */
-                status?: "queued" | "processing" | "valid" | "not_found" | "cep_unavailable" | "invalid" | "returned" | "failed" | "error";
+                status: "queued" | "processing" | "valid" | "not_found" | "cep_unavailable" | "invalid" | "returned" | "failed" | "error";
                 /**
-                 * @description Verdict reported by Banxico.
+                 * @description Verdict reported by Banxico. `pending`: no verdict; `valid`: found and matching; `not_found`: not
+                 *     found; `cep_unavailable`: identified without a CEP; `invalid`: unrecognized response or non-matching
+                 *     CEP.
+                 *
+                 *     `returned`: settled and returned; `error`: lookup failed.
                  * @enum {string}
                  */
-                banxico_status?: "pending" | "valid" | "not_found" | "cep_unavailable" | "invalid" | "returned" | "error";
+                banxico_status: "pending" | "valid" | "not_found" | "cep_unavailable" | "invalid" | "returned" | "error";
                 /**
-                 * @description Code of the failure that closed the validation (`captcha`, `rate_limit_exhausted`, `preflight_failed`, …). `null` when the validation did not close in error or no cause was recorded. The list uses it to tell a temporary failure apart from a client error: captcha and rate-limit stay as "Temporary failure"; any other code renders as "Needs correction".
+                 * @description Stable code for the failure or for a `not_found` diagnosis;
+                 *     the list is not closed. `null` when no cause was recorded.
+                 *
+                 *     In `error`, temporary service codes display as "Temporary
+                 *     failure" and the rest as "Needs correction".
                  * @example preflight_failed
                  */
-                error_code?: string | null;
+                error_code: string | null;
                 /**
-                 * @description Validation mode — `direct`: Manual entry of the fields; `ocr`: Reading of the receipt image.
+                 * @description Validation mode — `direct`: manual entry or import; `ocr`: reading of the receipt image or PDF.
+                 * @example direct
                  * @enum {string}
                  */
-                validation_type?: "direct" | "ocr";
-                /** @description Where the validation came from. `null` for validations created before the origin was recorded. */
-                origin?: components["schemas"]["ValidationOrigin"] | null;
-                /** @description `true` when the validation belongs to the playground. */
-                is_playground?: boolean;
-                created_at?: components["schemas"]["TimestampUTC"];
-                /** @description History withdrawal date in ISO 8601 UTC. */
-                deleted_at?: components["schemas"]["TimestampUTC"] | null;
-                /** @description Date and time, in ISO 8601 UTC, when the validation was purged. It only appears on a purged validation, which is left as a tombstone with its verdict, its dates, and its amount. */
-                purged_at?: components["schemas"]["TimestampUTC"];
-                retry_state?: components["schemas"]["RetryStateCompact"];
+                validation_type: "direct" | "ocr";
+                /** @description Where the validation came from. `null` when it was not recorded. */
+                origin: components["schemas"]["ValidationOrigin"] | null;
                 /**
-                 * @description Reference of your own sent when validating (`client_ref`), returned as sent. It only appears when the request included it.
+                 * @description `true` when the validation belongs to the playground.
+                 * @example false
+                 */
+                is_playground: boolean;
+                /**
+                 * @description Date and time the validation was created, in ISO 8601 UTC.
+                 * @example 2025-03-15T14:22:10Z
+                 */
+                created_at: components["schemas"]["TimestampUTC"];
+                /**
+                 * @description Date and time of withdrawal from the history, in ISO 8601 UTC. `null` when the validation is not withdrawn.
+                 * @example null
+                 */
+                deleted_at: components["schemas"]["TimestampUTC"] | null;
+                /**
+                 * @description Date and time, in ISO 8601 UTC, when the validation was purged. It only appears on a purged validation, which is left as a tombstone with its verdict, dates, amount, and `error_code`.
+                 * @example 2026-10-02T09:30:00Z
+                 */
+                purged_at?: components["schemas"]["TimestampUTC"];
+                /** @description Summarized retry cycle state, always present; `max_retries`, `interval_seconds`, and `outcomes` are always `null` in the list. */
+                retry_state: components["schemas"]["RetryStateCompact"];
+                /**
+                 * @description Reference sent when validating (`client_ref`), already trimmed. It only appears when the request included it.
                  * @example orden-4812
                  */
                 client_ref?: string;
-                /** @description Normalization warnings present. They can explain an unexpected `not_found` result. It only appears when the validation has any. If a warning mentions an account, it shows only its last 4 digits. */
-                normalization_warnings?: string[] | null;
+                /** @description Normalization warnings present, without duplicates; they can explain an unexpected `not_found`. It only appears when there are any. When a warning mentions an account, it shows only its last 4 digits. */
+                normalization_warnings?: string[];
             };
-        } & WithRequired<components["schemas"]["JsonApiResourceBase"], "type" | "id">;
-        /** @description JSON:API resource with validation counters by `banxico_status`, lifecycle state, and validation mode. */
+        };
+        /** @description Counters by `banxico_status`, lifecycle state, and validation mode. It carries no `id`: it is not a record. */
         ValidationStats: {
             /**
              * @description JSON:API resource type. Always `validation_stats`.
              * @example validation_stats
              * @enum {string}
              */
-            type?: "validation_stats";
+            type: "validation_stats";
             /** @description Aggregated counters under the request filters. */
-            attributes?: {
+            attributes: {
                 /**
-                 * @description Validations matching the filters, regardless of verdict.
+                 * @description Number of validations matching the filters, regardless of verdict.
                  * @example 47
                  */
                 total?: number;
@@ -4321,7 +4669,7 @@ export interface components {
                  */
                 valid?: number;
                 /**
-                 * @description Number of transfers with no match in Banxico.
+                 * @description Number of validations with no CEP and no match in Banxico.
                  * @example 5
                  */
                 not_found?: number;
@@ -4336,7 +4684,7 @@ export interface components {
                  */
                 returned?: number;
                 /**
-                 * @description Validations without a conclusive verdict because of an error.
+                 * @description Number of validations without a conclusive verdict because of an error.
                  * @example 1
                  */
                 error?: number;
@@ -4346,24 +4694,24 @@ export interface components {
                  */
                 pending?: number;
                 /**
-                 * @description Withdrawn validations matching the remaining filters.
+                 * @description Number of withdrawn validations matching the remaining filters. It ignores `with_deleted`: it always counts withdrawn ones, even when the other counters include only active ones.
                  * @example 2
                  */
                 deleted?: number;
                 /**
-                 * @description Difference between `total` and the six verdict counters.
+                 * @description Number of validations outside the six verdict counters: `total` minus those six, floored at `0`.
                  * @example 1
                  */
                 other?: number;
                 /** @description Breakdown by validation type. `direct + ocr` always sums to `total`. */
                 by_type?: {
                     /**
-                     * @description Manual validations using CLABE, card, or phone fields.
+                     * @description Number of validations made by manual capture.
                      * @example 30
                      */
                     direct: number;
                     /**
-                     * @description OCR validations (from a receipt image).
+                     * @description Number of validations made from an image (OCR).
                      * @example 17
                      */
                     ocr: number;
@@ -4371,22 +4719,22 @@ export interface components {
                 /** @description Breakdown by lifecycle state. All nine properties are always present and add up to `total`. */
                 by_status?: {
                     /**
-                     * @description Accepted validations awaiting processing.
+                     * @description Number of accepted validations awaiting processing.
                      * @example 3
                      */
                     queued: number;
                     /**
-                     * @description Validations currently being processed.
+                     * @description Number of validations whose processing is under way.
                      * @example 1
                      */
                     processing: number;
                     /**
-                     * @description Validations with a transfer confirmed in the CEP.
+                     * @description Number of validations confirmed by Banxico (CEP available).
                      * @example 35
                      */
                     valid: number;
                     /**
-                     * @description Validations with no matching transfer in the CEP.
+                     * @description Number of validations with no CEP and no match in Banxico.
                      * @example 5
                      */
                     not_found: number;
@@ -4396,22 +4744,22 @@ export interface components {
                      */
                     cep_unavailable: number;
                     /**
-                     * @description Validations rejected because of invalid data.
+                     * @description Number of validations rejected because of invalid data.
                      * @example 1
                      */
                     invalid: number;
                     /**
-                     * @description Validations whose transfer was settled and later returned.
+                     * @description Number of validations whose transfer was settled and later returned.
                      * @example 0
                      */
                     returned: number;
                     /**
-                     * @description Validations with a terminal processing failure.
+                     * @description Number of validations with a terminal processing failure.
                      * @example 0
                      */
                     failed: number;
                     /**
-                     * @description Validations whose processing ended with an error.
+                     * @description Number of validations whose processing ended with an error.
                      * @example 1
                      */
                     error: number;
@@ -4421,58 +4769,101 @@ export interface components {
         /** @description Automatic retry attempt for a validation. */
         RetryAttempt: {
             /**
-             * @description Attempt number within the validation, starting at `1`. It does not restart when the cycle is reactivated.
+             * @description Attempt number within the validation, starting at `1`. It does not
+             *     restart when the cycle is reactivated.
              * @example 1
              */
             attempt_number?: number;
+            /**
+             * @description Date and time the attempt was recorded to run, in ISO 8601 UTC.
+             * @example 2026-04-30T10:15:00Z
+             */
             dispatched_at?: components["schemas"]["TimestampUTC"];
-            started_at?: components["schemas"]["TimestampUTC"];
-            finished_at?: components["schemas"]["TimestampUTC"];
             /**
-             * @description Banxico verdict before the attempt.
-             * @example not_found
-             * @enum {string}
+             * @description Date and time the attempt started, in ISO 8601 UTC. `null` when it has not started yet.
+             * @example null
              */
-            prev_banxico_status?: "valid" | "not_found" | "cep_unavailable" | "invalid" | "error";
+            started_at?: components["schemas"]["TimestampUTC"] | null;
             /**
-             * @description Banxico verdict obtained by the attempt; `null` when there was no response.
+             * @description Date and time the attempt finished, in ISO 8601 UTC. `null` when it has not finished yet.
+             * @example null
+             */
+            finished_at?: components["schemas"]["TimestampUTC"] | null;
+            /**
+             * @description Banxico outcome before the attempt — `valid`: Found
+             *     and matching; `invalid`: Banxico returned an
+             *     unrecognized response or a CEP that does not match
+             *     the payment; `not_found`: Not found;
+             *     `cep_unavailable`: CEP unavailable.
+             *
+             *     `returned`: Returned after settling; `error`:
+             *     Lookup failed; `pending`: Not asked yet. `null`
+             *     when it was not recorded.
+             * @example not_found
+             * @enum {string|null}
+             */
+            prev_banxico_status?: "valid" | "invalid" | "not_found" | "cep_unavailable" | "returned" | "error" | "pending" | null;
+            /**
+             * @description Banxico outcome after the attempt — `valid`: Found
+             *     and matching; `invalid`: Banxico returned an
+             *     unrecognized response or a CEP that does not match
+             *     the payment; `not_found`: Not found;
+             *     `cep_unavailable`: CEP unavailable.
+             *
+             *     `returned`: Returned after settling; `error`:
+             *     Lookup failed; `pending`: Not asked yet. `null`
+             *     when the attempt has not finished yet.
              * @example valid
              * @enum {string|null}
              */
-            new_banxico_status?: "valid" | "not_found" | "cep_unavailable" | "invalid" | "error" | null;
+            new_banxico_status?: "valid" | "invalid" | "not_found" | "cep_unavailable" | "returned" | "error" | "pending" | null;
             /**
-             * @description Validation state before the attempt.
+             * @description Validation status before the attempt — `queued`: Queued; `processing`: Under way; `valid`: Banxico
+             *     confirmed the payment; `not_found`: Banxico did not find the operation.
+             *
+             *     `cep_unavailable`: Payment identified with no CEP yet; `invalid`: Banxico outcome other than the
+             *     above; `returned`: Settled and later returned; `failed`: Invalid data; `error`: System or Banxico
+             *     failure.
+             *
+             *     `null` when it was not recorded.
              * @example not_found
-             * @enum {string}
+             * @enum {string|null}
              */
-            prev_status?: "queued" | "processing" | "valid" | "not_found" | "cep_unavailable" | "invalid" | "failed" | "error";
+            prev_status?: "queued" | "processing" | "valid" | "not_found" | "cep_unavailable" | "invalid" | "returned" | "failed" | "error" | null;
             /**
-             * @description Validation state after the attempt; `null` when there was no transition.
+             * @description Validation status after the attempt — `queued`: Queued; `processing`: Under way; `valid`: Banxico
+             *     confirmed the payment; `not_found`: Banxico did not find the operation.
+             *
+             *     `cep_unavailable`: Payment identified with no CEP yet; `invalid`: Banxico outcome other than the
+             *     above; `returned`: Settled and later returned; `failed`: Invalid data; `error`: System or Banxico
+             *     failure.
+             *
+             *     `null` when the attempt has not finished yet.
              * @example valid
              * @enum {string|null}
              */
-            new_status?: "queued" | "processing" | "valid" | "not_found" | "cep_unavailable" | "invalid" | "failed" | "error" | null;
+            new_status?: "queued" | "processing" | "valid" | "not_found" | "cep_unavailable" | "invalid" | "returned" | "failed" | "error" | null;
             /**
-             * @description Processing time for the attempt in milliseconds. `null` when the attempt did not complete.
+             * @description Number of milliseconds the attempt lasted. `null` when it has not finished yet.
              * @example 1250
              */
             processing_time_ms?: number | null;
             /**
-             * @description Error code produced by the attempt; `null` when there was no error.
+             * @description Code of the error produced by the attempt; `null` when there was no error or it has not finished yet.
              * @example network
              */
             error_code?: components["schemas"]["ValidationErrorCode"] | null;
         };
         /** @description Body of `PUT /v1/validations/{id}/retry-policy`. Accepts the JSON:API envelope `{ data: { attributes: {...} } }` or a flat object. */
         UpdateValidationRetryPolicyRequest: {
-            /** @description Policy that defines when and how many times the validation is reprocessed after an eligible result (`not_found`, `cep_unavailable` or `error`). */
+            /** @description Policy that defines when and how many times the validation is reprocessed after an eligible result (`not_found`, `cep_unavailable`, or `error`). In this operation `enabled` must be `true` and the other fields are required. */
             retry_policy: components["schemas"]["RetryPolicy"];
         };
-        /** @description Full retry cycle state after updating its retry policy. */
+        /** @description Retry cycle data after activating its policy. */
         UpdateValidationRetryPolicyAttributes: {
             retry_state?: components["schemas"]["RetryStateFull"];
         };
-        /** @description Full retry cycle state after canceling a validation's pending retries. */
+        /** @description Retry cycle data after cancelling it. */
         CancelValidationRetriesAttributes: {
             retry_state?: components["schemas"]["RetryStateFull"];
         };
@@ -4480,7 +4871,7 @@ export interface components {
         ValidationRecheckMeta: {
             /**
              * Format: date-time
-             * @description Date and time, in ISO 8601 UTC, when the payment status was queried from Banxico. `null` when nothing was queried because the validation was already `returned`.
+             * @description Date and time of the query to Banxico, in ISO 8601 UTC. `null` when nothing was queried because the validation was already `returned`.
              * @example 2026-10-01T18:42:07Z
              */
             checked_at: string | null;
@@ -4512,15 +4903,15 @@ export interface components {
                  * @example 3fa85f64-5717-4562-b3fc-2c963f66afa6
                  */
                 id: string;
-                /** @description Summary of the deletion and the confirmation token. */
+                /** @description Deletion summary and confirmation token data. */
                 attributes: {
                     /**
-                     * @description Single-use token, bound to the account and to this validation, that `POST /v1/validations/{id}/purge/execute` requires in order to delete. It expires in `expires_in` seconds.
+                     * @description Single-use token, bound to whoever requested it and to this validation, that `POST /v1/validations/{id}/purge/execute` requires in order to delete. It expires in `expires_in` seconds.
                      * @example eyJhZG1pbl9pZCI6Ii4uLiJ9.q1w2e3r4t5y6u7i8o9p0
                      */
                     confirmation_token: string;
                     /**
-                     * @description Seconds the token stays valid.
+                     * @description Number of seconds the token stays valid. Always `120`.
                      * @example 120
                      */
                     expires_in: number;
@@ -4542,7 +4933,7 @@ export interface components {
                          */
                         cep: boolean;
                         /**
-                         * @description Validation fields with content that would be emptied. Of `normalized_data`, only the amount is kept.
+                         * @description Validation fields with content that would be emptied: `request_data`, `ocr_result`, `normalized_data`, `normalization_warnings`, or `banxico_result`. Of `normalized_data`, only the amount is kept.
                          * @example [
                          *       "request_data",
                          *       "ocr_result",
@@ -4567,7 +4958,7 @@ export interface components {
                          */
                         webhook_deliveries: number;
                         /**
-                         * @description Number of notification deliveries of this validation whose content would be emptied. The notifications in the account inbox would be deleted.
+                         * @description Number of notification deliveries linked to this validation whose content would be emptied; inbox notifications would be deleted.
                          * @example 1
                          */
                         notifications: number;
@@ -4581,6 +4972,16 @@ export interface components {
                          * @example true
                          */
                         audit_traces: boolean;
+                        /**
+                         * @description Number of trace events of the validation that would be deleted.
+                         * @example 3
+                         */
+                        trace_events: number;
+                        /**
+                         * @description Number of exchange summaries of the validation that would be deleted.
+                         * @example 1
+                         */
+                        exchange_summaries: number;
                     };
                     /**
                      * @description Fields the tombstone the validation is left as keeps: enough for quota, statistics, finance, and history to keep adding up.
@@ -4590,7 +4991,11 @@ export interface components {
                      *       "status",
                      *       "banxico_status",
                      *       "amount",
+                     *       "error_code",
+                     *       "processing_time_ms",
                      *       "created_at",
+                     *       "completed_at",
+                     *       "deleted_at",
                      *       "purged_at"
                      *     ]
                      */
@@ -4606,17 +5011,17 @@ export interface components {
                      */
                     refunds_quota: boolean;
                     /**
-                     * @description Identifiers of other validations of the same account with the same receipt (up to 20). They are not touched: each keeps its own copy of what was extracted and is deleted separately.
+                     * @description Identifiers of other validations in the same organization with the same receipt, not purged, newest first (up to 20). They are not touched.
                      * @example []
                      */
                     same_image_validation_ids: string[];
                 };
             };
         };
-        /** @description Body of `POST /v1/validations/{id}/purge/execute`: the token from the preparation step. */
+        /** @description Body of `POST /v1/validations/{id}/purge/execute`. Accepts the JSON:API envelope `{ data: { attributes: {...} } }` or a flat object. */
         ValidationPurgeExecuteRequest: {
             /**
-             * @description Token returned by `POST /v1/validations/{id}/purge/prepare` for this same validation and this same account. It is single-use and expires within the period `expires_in` indicated.
+             * @description Token returned by `POST /v1/validations/{id}/purge/prepare` for this validation and for whoever requested it. It is single-use and expires within the period `expires_in` indicated.
              * @example eyJhZG1pbl9pZCI6Ii4uLiJ9.q1w2e3r4t5y6u7i8o9p0
              */
             confirmation_token: string;
@@ -4637,16 +5042,21 @@ export interface components {
                  * @example 3fa85f64-5717-4562-b3fc-2c963f66afa6
                  */
                 id: string;
-                /** @description Result of the deletion. */
+                /** @description Deletion result data. */
                 attributes: {
                     /**
                      * Format: date-time
-                     * @description Date and time, in ISO 8601 UTC, when the validation was purged.
+                     * @description Date and time of the purge, in ISO 8601 UTC.
                      * @example 2026-10-02T09:30:00Z
                      */
                     purged_at: string;
                     /**
-                     * @description State of the file deletion — `complete`: The files no longer exist; `pending`: A file could not be deleted at this moment and the daily sweep finishes it. The database content is already deleted in both cases and the file is not served.
+                     * @description State of the file deletion — `complete`: The files no
+                     *     longer exist; `pending`: A file could not be deleted
+                     *     now and the daily sweep finishes it.
+                     *
+                     *     The content is already deleted in both cases and the
+                     *     file is not served.
                      * @example complete
                      * @enum {string}
                      */
@@ -4659,35 +5069,35 @@ export interface components {
                         cep_pdf?: boolean;
                         /** @description `true` when the deletion closed a retry cycle that was still open. */
                         retry_cycle_cancelled?: boolean;
-                        /** @description Retry attempts deleted. */
+                        /** @description Number of retry attempts deleted. */
                         retry_attempts?: number;
-                        /** @description Candidate-account probes deleted. */
+                        /** @description Number of candidate-account probes deleted. */
                         probe_attempts?: number;
-                        /** @description Webhook deliveries whose sent body and receiver response were removed. */
+                        /** @description Number of webhook deliveries whose sent body and receiver response were removed. */
                         webhook_deliveries?: number;
-                        /** @description Notification deliveries whose content was emptied. */
+                        /** @description Number of notification deliveries whose content was emptied. */
                         notification_deliveries?: number;
-                        /** @description Inbox notifications that were deleted. */
+                        /** @description Number of inbox notifications that were deleted. */
                         notifications?: number;
-                        /** @description Stored `Idempotency-Key` responses that were deleted. */
+                        /** @description Number of stored `Idempotency-Key` responses that were deleted. */
                         idempotency_responses?: number;
-                        /** @description Bulk-import rows whose content was emptied. */
+                        /** @description Number of bulk-import rows whose content was emptied. */
                         import_rows?: number;
-                        /** @description Audit rows whose bodies were removed. Missing when that sweep could not complete. */
+                        /** @description Number of audit rows whose bodies were removed. Missing when that sweep could not complete. */
                         audit_log_rows?: number;
-                        /** @description Security events whose context was redacted. Missing when that sweep could not complete. */
+                        /** @description Number of security events whose context was redacted. Missing when that sweep could not complete. */
                         security_events_rows?: number;
-                        /** @description Trace events of the validation that were deleted. */
+                        /** @description Number of trace events of the validation that were deleted. */
                         trace_events?: number;
-                        /** @description Exchange summaries of the validation that were deleted. */
+                        /** @description Number of exchange summaries of the validation that were deleted. */
                         exchange_summaries?: number;
-                        /** @description Zero-residual-rows check after the purge (internal traceability plan §8.4.6): how many trace rows, exchange-summary rows, and audit log bodies still mention the validation. After a correct purge, all three are 0. Missing when the check could not complete. */
+                        /** @description Residual rows after the purge: trace, exchange-summary, and audit bodies that still mention the validation. After a correct purge, all three are 0. Missing when the check could not complete. */
                         residual_check?: {
-                            /** @description Trace events that still mention the validation. */
+                            /** @description Number of trace events that still mention the validation. */
                             trace_events?: number;
-                            /** @description Exchange summaries that still mention the validation. */
+                            /** @description Number of exchange summaries that still mention the validation. */
                             exchange_summaries?: number;
-                            /** @description Audit log bodies that still mention the validation. */
+                            /** @description Number of audit log bodies that still mention the validation. */
                             audit_log_bodies?: number;
                         };
                     };
@@ -4697,20 +5107,20 @@ export interface components {
         /** @description SPEI participant bank in JSON:API shape. `id` and `attributes.code` are always equal (`id` is kept as the stable resource identifier even though `code` duplicates it). */
         BankResource: components["schemas"]["JsonApiResourceBase"] & {
             /**
-             * @description API resource type (`bank` by default).
+             * @description JSON:API resource type. Always `bank`.
              * @example bank
              * @enum {string}
              */
             type: "bank";
             /**
-             * @description 5-digit code of the banking institution.
+             * @description SPEI code of the institution: 5 digits; `2001` for Banxico.
              * @example 40012
              */
             id: string;
-            /** @description Attributes of the banking institution. */
+            /** @description Data of the banking institution. */
             attributes: {
                 /**
-                 * @description Code of the banking institution (5 digits). Same value as `id`.
+                 * @description SPEI code of the institution: 5 digits; `2001` for Banxico. Same value as `id`.
                  * @example 40012
                  */
                 code: string;
@@ -4720,16 +5130,16 @@ export interface components {
                  */
                 name: string;
                 /**
-                 * @description Alternative names (brand/abbreviations) of the banking institution.
+                 * @description Alternative names of the institution, lowercase and without accents, sorted. Empty list when it has none.
                  * @example [
                  *       "bancomer",
                  *       "bbva bancomer"
                  *     ]
                  */
-                aliases?: string[];
+                aliases: string[];
             };
         };
-        /** @description Response from `GET /v1/public/banks`. Full SPEI participant catalog (~95 active institutions). ETag-cacheable — the snapshot updates weekly when the Banxico sync refreshes the catalog. */
+        /** @description Response from `GET /v1/public/banks`: the full catalog of institutions participating in the SPEI system. The response is cacheable with `ETag` and the catalog is updated weekly from Banxico. */
         ListBanksResponse: components["schemas"]["SuccessEnvelope"] & {
             /** @description List of SPEI participant banks. */
             data: components["schemas"]["BankResource"][];
@@ -4737,7 +5147,7 @@ export interface components {
         /** @description A BIN resolution result from the local BIN catalog, in JSON:API shape. `id` and `attributes.bin` are equal: the 6-8 digit BIN that actually matched (never the full number the caller sent). */
         BinResource: components["schemas"]["JsonApiResourceBase"] & {
             /**
-             * @description API resource type (`bin_lookup` by default).
+             * @description JSON:API resource type. Always `bin_lookup`.
              * @example bin_lookup
              * @enum {string}
              */
@@ -4747,7 +5157,7 @@ export interface components {
              * @example 45320151
              */
             id: string;
-            /** @description Attributes of the BIN and the associated bank. */
+            /** @description Data of the BIN and the associated bank. */
             attributes: {
                 /**
                  * @description The 6-8 digit BIN that matched in the lookup (same value as `id`).
@@ -4760,33 +5170,33 @@ export interface components {
                  */
                 bank_name: string;
                 /**
-                 * @description 5-digit code of the banking institution in the SPEI system, or `null` when the bank is not a SPEI participant (e.g. Amex).
+                 * @description SPEI code (5 digits) of the issuing bank. `null` when the bank does not participate in SPEI.
                  * @example 40012
                  */
                 banxico_code: string | null;
                 /**
-                 * @description Card network (VISA, MASTERCARD, …), or `null` when unknown.
+                 * @description Card network, for example `VISA` or `MASTERCARD`. `null` when unknown.
                  * @example VISA
                  */
                 card_brand?: string | null;
                 /**
-                 * @description Card type (CREDIT, DEBIT, PREPAID, …), or `null` when unknown.
+                 * @description Card type: `CREDIT`, `DEBIT`, or `PREPAID`. `null` when unknown.
                  * @example CREDIT
                  */
                 card_type?: string | null;
                 /**
-                 * @description Card level (GOLD, PLATINUM, …), or `null` when unknown.
+                 * @description Card level, for example `GOLD` or `PLATINUM`. `null` when unknown.
                  * @example GOLD
                  */
                 card_level?: string | null;
                 /**
-                 * @description Issuing country code (in ISO-3166 alpha-2).
+                 * @description ISO 3166-1 alpha-2 code of the issuing country, for example `MX`.
                  * @example MX
                  */
                 country_iso: string;
             };
         };
-        /** @description Response from `GET /v1/public/bin-lookup/{bin}`. A single resource with the issuing SPEI bank resolved against the local BIN catalog (pure read, no external lookup). An unknown BIN returns `404`, not this body. */
+        /** @description Response from `GET /v1/public/bin-lookup/{bin}`: a single resource with the resolved issuing bank. An unknown BIN responds with HTTP status `404`, not with this body. */
         BinLookupResponse: components["schemas"]["SuccessEnvelope"] & {
             data: components["schemas"]["BinResource"];
         };
@@ -4811,7 +5221,7 @@ export interface components {
                  */
                 year: number;
                 /**
-                 * @description Non-business days that fall from Monday to Friday (`YYYY-MM-DD`), from lowest to highest. Saturdays and Sundays are also non-business days and are not repeated here.
+                 * @description Non-business days that fall from Monday to Friday (`YYYY-MM-DD`), from lowest to highest. Saturdays and Sundays are also non-business days and are not repeated here: those the provision names by date go in `weekend_non_business_days`.
                  * @example [
                  *       "2026-01-01",
                  *       "2026-02-02",
@@ -4826,6 +5236,13 @@ export interface components {
                  *     ]
                  */
                 non_business_days: string[];
+                /**
+                 * @description Non-business days of the provision that fall on a Saturday or a Sunday (`YYYY-MM-DD`), from lowest to highest. It can be empty. Every other Saturday and Sunday is also a non-business day, always, and is not repeated here.
+                 * @example [
+                 *       "2026-12-12"
+                 *     ]
+                 */
+                weekend_non_business_days: string[];
                 /** @description Official provision the calendar comes from. */
                 source: {
                     /**
@@ -4855,14 +5272,15 @@ export interface components {
         /** @description Response from `GET /v1/public/spei-calendar/{year}`. A single resource with the SPEI non-business days of the year and its source, and in `meta.covered_years` the years that have a calendar. A year without a calendar responds `404`, not this body. */
         SpeiCalendarResponse: components["schemas"]["SuccessEnvelope"] & {
             data: components["schemas"]["SpeiCalendarResource"];
-            /** @description Response metadata. */
+            /** @description Response data: version, request identifier, and years with a calendar. */
             meta?: {
                 /**
                  * @description Years with a published calendar, from lowest to highest.
                  * @example [
                  *       2024,
                  *       2025,
-                 *       2026
+                 *       2026,
+                 *       2027
                  *     ]
                  */
                 covered_years?: number[];
@@ -5530,109 +5948,120 @@ export interface components {
              */
             included_validations?: number | null;
         };
-        /** @description API usage statistics, validation quota, and Banxico status for the account. */
-        ApiUsage: {
-            /**
-             * @description Number of the user's API key requests on the current calendar day in their profile time zone.
-             * @example 42
-             */
-            requests_today?: number;
-            /**
-             * @description Number of the user's API key requests in the current calendar month in their profile time zone.
-             * @example 580
-             */
-            requests_month?: number;
-            quota?: components["schemas"]["PlanQuotaState"];
-            /** @description User's 15 most recent API key requests, from most to least recent. */
-            recent_requests?: {
-                /**
-                 * @description HTTP verb of the request. One of `GET`, `POST`, `PUT`, `PATCH` or `DELETE`.
-                 * @example POST
-                 * @enum {string}
-                 */
-                method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
-                /**
-                 * @description Normalized request path, without the query string.
-                 * @example /v1/validate
-                 */
-                endpoint?: string;
-                /**
-                 * @description HTTP status code the API responded with.
-                 * @example 200
-                 */
-                response_status?: number;
-                /**
-                 * @description Handler duration, in milliseconds.
-                 * @example 1250
-                 */
-                processing_time_ms?: number;
-                /**
-                 * @description `true` when the request was made in the test bench (Playground).
-                 * @example false
-                 */
-                is_playground?: boolean;
-                created_at?: components["schemas"]["TimestampUTC"];
-            }[];
-            /**
-             * @description Current Banxico CEP service status — `operational`: Available and responding normally; `degraded`: Available but with partial errors; `down`: Completely unavailable (all recent records are errors); `unknown`: Insufficient recent data to determine status.
-             * @example operational
-             * @enum {string}
-             */
-            banxico_status?: "operational" | "degraded" | "down" | "unknown";
-            /** @description Validations consumed per calendar month (history). */
-            usage_history?: {
-                /**
-                 * @description Month in `YYYY-MM` format.
-                 * @example 2026-04
-                 */
-                period?: string;
-                /**
-                 * @description Number of validations consumed in that month.
-                 * @example 120
-                 */
-                used?: number;
-            }[];
-        };
-        /** @description User's API key request log entry. */
+        /** @description Account's API key request log entry. */
         ApiRequest: {
             /**
-             * @description HTTP verb of the request. One of `GET`, `POST`, `PUT`, `PATCH` or `DELETE`.
+             * @description HTTP verb of the request — `GET`: Read; `POST`: Creation or action; `PUT`: Replacement; `PATCH`: Partial change; `DELETE`: Removal.
              * @example POST
              * @enum {string}
              */
-            method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+            method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
             /**
-             * @description Normalized request path, without the query string.
+             * @description Request path, without the query string and with secret segments masked. At most 200 characters.
              * @example /v1/validate
              */
-            endpoint?: string;
+            endpoint: string;
             /**
-             * @description HTTP status code the API responded with.
+             * @description HTTP status code the API responded with, including when it was an error.
              * @example 200
              */
-            response_status?: number;
+            response_status: number;
             /**
-             * @description Handler duration, in milliseconds.
+             * @description Total duration of the request, in milliseconds.
              * @example 1250
              */
-            processing_time_ms?: number;
+            processing_time_ms: number;
             /**
-             * @description `true` when the request was made in the test bench (Playground).
+             * @description `true` when the request was made in the test bench (Playground); `false` otherwise.
              * @example false
              */
-            is_playground?: boolean;
-            created_at?: components["schemas"]["TimestampUTC"];
+            is_playground: boolean;
+            created_at: components["schemas"]["TimestampUTC"];
         };
-        /** @description Response for `GET /v1/api/requests`: the authenticated user's API key requests, as one page (`page`/`per_page`, capped at 100) with `meta.pagination`. */
-        ListApiRequestsResponse: components["schemas"]["SuccessEnvelope"] & {
-            /** @description Response metadata and pagination. */
-            meta?: {
-                pagination?: components["schemas"]["PagePagination"];
+        /** @description Authenticated account's API usage as a JSON:API resource, with no `id`: it is not a record. */
+        ApiUsage: {
+            /**
+             * @description JSON:API resource type. Always `api_usage`.
+             * @example api_usage
+             * @enum {string}
+             */
+            type: "api_usage";
+            /** @description Usage data: API key requests, validation quota, recent activity, consumption history, and Banxico status. */
+            attributes: {
+                /**
+                 * @description Number of API key requests on the current day in the profile time zone. It includes Playground and error responses; it excludes requests made from the console or connected apps.
+                 * @example 42
+                 */
+                requests_today: number;
+                /**
+                 * @description Number of API key requests in the current month in the profile time zone. It includes Playground and error responses; it excludes requests made from the console or connected apps.
+                 * @example 580
+                 */
+                requests_month: number;
+                /** @description The account's current validation quota. */
+                quota: components["schemas"]["PlanQuotaState"] & {
+                    /**
+                     * @description Percentage of `limit` consumed, rounded to two decimals and capped at `100`. It is `100` when `limit` is `0` or lower.
+                     * @example 42
+                     */
+                    percentage: number;
+                    /**
+                     * @description Quota alert level — `ok`: `percentage` below `80`; `warn`: From `80` and below `100`; `exceeded`: `100`, or `limit` of `0` or lower.
+                     * @example ok
+                     * @enum {string}
+                     */
+                    threshold: "ok" | "warn" | "exceeded";
+                    /**
+                     * @description Where the quota comes from — `cycle`: Current subscription cycle; `trial`: Initial trial allowance of an account with no claimed plan.
+                     * @example cycle
+                     * @enum {string}
+                     */
+                    quota_kind: "cycle" | "trial";
+                    /**
+                     * @description `true` when the quota replenishes at the start of the next cycle; `false` when `quota_kind` is `trial`.
+                     * @example true
+                     */
+                    renews: boolean;
+                };
+                /** @description The account's `15` most recent API key requests, newest first. It includes Playground and error responses. */
+                recent_requests: components["schemas"]["ApiRequest"][];
+                /**
+                 * @description Banxico CEP service status from the last `10` terminal
+                 *     non-Playground validations in the last hour.
+                 *
+                 *     `operational`: Fewer than `3` errors in the sample;
+                 *     `degraded`: At least `3` errors, but not the whole sample;
+                 *     `down`: The whole sample, of at least `3`, in error;
+                 *     `unknown`: No validations in the last hour.
+                 * @example operational
+                 * @enum {string}
+                 */
+                banxico_status: "operational" | "degraded" | "down" | "unknown";
+                /** @description Validations consumed per quota period of the active organization, newest period first, up to `6` months with a record. A month with no record does not appear; one with a record may carry `used: 0`. */
+                usage_history: {
+                    /**
+                     * @description Month in which the quota period started, in UTC, in `YYYY-MM` format.
+                     * @example 2026-04
+                     */
+                    period: string;
+                    /**
+                     * @description Number of validations consumed in that quota period.
+                     * @example 120
+                     */
+                    used: number;
+                }[];
             };
-            /** @description Page of the user's API key requests. */
+        };
+        /** @description Response for `GET /v1/api/requests`: the authenticated account's API key requests, as one page (`page`/`per_page`, capped at 100) with `meta.pagination`. */
+        ListApiRequestsResponse: components["schemas"]["SuccessEnvelope"] & {
+            /** @description Response metadata, with pagination in `pagination`. */
+            meta: {
+                pagination: components["schemas"]["PagePagination"];
+            };
+            /** @description Page of the account's API key requests, from the most recent to the oldest. */
             data: components["schemas"]["ApiRequest"][];
         };
-        /** @description JSON:API account dashboard summary with aggregate metrics, setup progress, and recent validations. */
+        /** @description JSON:API dashboard summary for the active organization, with aggregate metrics, setup progress, and recent validations. No `id`: it is not a record. */
         DashboardSummary: {
             /**
              * @description JSON:API resource type. Always `dashboard_summary`.
@@ -5640,10 +6069,10 @@ export interface components {
              * @enum {string}
              */
             type: "dashboard_summary";
-            /** @description Aggregated user dashboard data: counts, success rate, and onboarding progress. */
+            /** @description Aggregated dashboard data for the active organization: counts, success rate, and onboarding progress. */
             attributes: {
                 /**
-                 * @description Lifetime number of the user's validations. Includes withdrawn and playground validations.
+                 * @description Lifetime number of the active organization's validations. Includes withdrawn and playground validations.
                  * @example 1284
                  */
                 total_validations?: number;
@@ -5658,12 +6087,12 @@ export interface components {
                  */
                 pending_month?: number;
                 /**
-                 * @description Lifetime number of the user's validations with verdict `valid`. Includes withdrawn and playground validations.
+                 * @description Lifetime number of the active organization's validations with Banxico verdict `valid`. Includes withdrawn and playground validations.
                  * @example 1160
                  */
                 valid_validations?: number;
                 /**
-                 * @description Average amount per validation in MXN. It is computed over the user's full history and only with amounts greater than `0`; it excludes playground and withdrawn validations. Returns `0` when there is no positive amount.
+                 * @description Average amount per validation in MXN. Rounded to two decimal places, it is computed over the active organization's full history and only with amounts greater than `0`; it excludes playground and withdrawn validations. Returns `0` when there is no positive amount.
                  * @example 4302.32
                  */
                 avg_ticket?: number;
@@ -5673,21 +6102,21 @@ export interface components {
                  */
                 success_rate_percent?: number;
                 /**
-                 * @description Count of the user's active beneficiaries.
+                 * @description Count of the active organization's active beneficiaries.
                  * @example 12
                  */
                 beneficiaries_count?: number;
                 /**
-                 * @description Number of milestones completed in the `/comenzar` wizard: (1) at least one active beneficiary exists, (2) at least one non-withdrawn OCR validation exists, and (3) both (1) and (2) are met. Maximum: `3`.
+                 * @description Number of milestones completed in the initial setup in the active organization: (1) at least one active beneficiary exists, (2) at least one non-withdrawn OCR validation exists, and (3) both (1) and (2) are met. Maximum: `3`.
                  * @example 0
                  */
                 onboarding_milestones_completed?: number;
             };
             /** @description Dashboard JSON:API relationships (references to associated resources). */
-            relationships?: {
+            relationships: {
                 /** @description JSON:API relationship pointing to the recent validations shown in the dashboard. */
                 recent_validations?: {
-                    /** @description Recent validations, each as a compact resource. */
+                    /** @description Latest non-withdrawn validations of the active organization, newest first, each as a compact resource. Includes playground validations. */
                     data?: (components["schemas"]["JsonApiResourceBase"] & {
                         /**
                          * @description JSON:API resource type. Always `dashboard_validation`.
@@ -5704,42 +6133,48 @@ export interface components {
                         /** @description Summary data of the recent validation shown in the dashboard. */
                         attributes?: {
                             /**
-                             * @description Canonical Banxico bank code, when it can be resolved.
+                             * @description SPEI code (4 or 5 digits) of the resolved bank. `null` when it cannot be resolved.
                              * @example 40012
                              */
                             bank_code?: string | null;
                             /**
-                             * @description Counterparty bank name. It first uses the stored `receiver_bank_name` or `sender_bank_name`; if absent, it tries to resolve the receiver or sender code. If resolution also fails, it returns that code or `Banco no identificado`.
+                             * @description Counterparty bank name. It comes from the stored receiver name or code and, failing that, the sender's; a code is resolved to its name. If it cannot be resolved, `Unidentified bank` (in Spanish, `Banco no identificado`), in the request language.
                              * @example BBVA MEXICO
                              */
                             bank_name?: string;
                             /**
-                             * @description Registered beneficiary label, when available.
+                             * @description Label of the active beneficiary whose account matches the transfer's. `null` when there is no match or the label is empty.
                              * @example Proveedor Norte
                              */
                             beneficiary_label?: string | null;
                             /**
-                             * @description Transfer amount in Mexican pesos (MXN).
+                             * @description Transfer amount in Mexican pesos (MXN). `null` when the amount is unknown.
                              * @example 15000.5
                              */
                             amount?: number | null;
                             /**
-                             * @description Identifier assigned by the sending bank of the transfer (tracking key).
+                             * @description Identifier assigned by the sending bank of the transfer (tracking key). Empty string when unknown.
                              * @example MXBA20250315001234
                              */
                             tracking_key?: string;
                             /**
-                             * @description Numeric series of up to 7 digits that identifies the transfer. It is not unique and may repeat.
+                             * @description Numeric series of up to 7 digits that identifies the transfer. It is not unique and may repeat. Empty string when unknown.
                              * @example 1234567
                              */
                             numeric_reference?: string;
                             /**
-                             * @description CLABE, card, or mobile number that received the transfer.
+                             * @description CLABE, card, or mobile number that received the transfer. Empty string when unknown.
                              * @example 012180004412345678
                              */
                             beneficiary_account?: string;
                             /**
-                             * @description Lifecycle state — `queued`: Awaiting processing; `processing`: In progress; `valid`: The CEP was found and matches; `not_found`: Banxico cannot find the operation; `cep_unavailable`: Banxico recognizes the transaction but the CEP is not available; `invalid`: Banxico did not return a recognizable verdict; `returned`: the transfer was settled and later returned; `failed`: The validation stopped because of a problem in the data sent; `error`: The validation stopped because of a service failure.
+                             * @description Lifecycle state. `queued`: awaiting processing; `processing`: in progress; `valid`: CEP
+                             *     found and matching; `not_found`: payment not found; `cep_unavailable`: transaction
+                             *     recognized, CEP unavailable.
+                             *
+                             *     `invalid`: unrecognized response or non-matching CEP; `returned`: settled and later
+                             *     returned; `failed`: stopped because of the data sent; `error`: stopped because of a
+                             *     service failure.
                              * @example queued
                              * @enum {string}
                              */
@@ -5751,7 +6186,7 @@ export interface components {
                              */
                             banxico_status?: "pending" | "valid" | "not_found" | "cep_unavailable" | "invalid" | "returned" | "error";
                             /**
-                             * @description Validation mode — `direct`: Manual entry of the fields; `ocr`: Reading of the receipt image.
+                             * @description Validation mode — `direct`: manual entry or import; `ocr`: reading of the receipt image or PDF.
                              * @example direct
                              * @enum {string}
                              */
@@ -5809,7 +6244,7 @@ export interface components {
             outcomes?: ("not_found" | "cep_unavailable" | "error")[];
         };
         UserRetryPolicyResponse: components["schemas"]["SuccessEnvelope"] & {
-            /** @description Response metadata and effective retry limits. */
+            /** @description Response metadata, with the effective limits in `caps`. */
             meta?: {
                 caps?: components["schemas"]["RetryPolicyCaps"];
             };
@@ -5820,174 +6255,182 @@ export interface components {
                 attributes?: components["schemas"]["SavedRetryPolicy"];
             };
         };
-        /** @description Request body to update the user's default retry policy (applies to future validations). */
+        /** @description Body to set the account's retry policy, applicable to future validations without their own. */
         UpdateUserRetryPolicyRequest: {
             retry_policy: components["schemas"]["RetryPolicy"];
         };
-        /** @description The user's active subscription, including its source, state, cycle, and limits. Each user has exactly one. The `trial_*`, `cancel_*`, and `stripe_subscription_id` fields are null when not applicable. */
+        /** @description Data of the active subscription, including its source, state, cycle, and limits. */
         BillingSubscriptionAttributes: {
             /**
-             * @description Unique, human-readable plan identifier. It corresponds to the user's active plan.
-             * @example pro
+             * @description Unique, human-readable plan identifier.
+             * @example personal
              */
-            plan_slug?: string;
+            plan_slug: string;
             /**
              * @description Plan name shown in the interfaces.
              * @example Personal
              */
-            plan_name?: string;
+            plan_name: string;
             /**
-             * @description Plan billing model. `free`: No charge; `tiered`: Flat fee; `metered`: Charged by usage; `hybrid`: Flat fee plus usage.
+             * @description Plan billing model — `free`: No charge; `tiered`: Flat fee; `metered`: Charged by usage; `hybrid`: Flat fee plus usage.
              * @example hybrid
              * @enum {string}
              */
-            billing_model?: "free" | "tiered" | "metered" | "hybrid";
+            billing_model: "free" | "tiered" | "metered" | "hybrid";
             /**
              * @description Subscription source — `stripe`: Payment through Stripe; `admin_granted`: Admin grant; `system_default`: Plan assigned by the system.
              * @example stripe
              * @enum {string}
              */
-            source?: "stripe" | "admin_granted" | "system_default";
+            source: "stripe" | "admin_granted" | "system_default";
             /**
-             * @description Subscription lifecycle state — `active`: Active; `trialing`: In a trial period; `past_due`: Payment overdue with access still enabled; `canceled`: Ended; `unpaid`: Failed payments with no access; `incomplete`: First payment pending; `incomplete_expired`: First payment expired; `paused`: Paused.
+             * @description Subscription lifecycle state — `active`: Active; `trialing`: In a
+             *     trial period; `past_due`: Payment overdue with access still
+             *     enabled.
+             *
+             *     `canceled`: Ended; `unpaid`: Failed payments with no access;
+             *     `incomplete`: First payment pending; `incomplete_expired`: First
+             *     payment expired; `paused`: Paused.
              * @example active
              * @enum {string}
              */
-            status?: "active" | "trialing" | "past_due" | "canceled" | "unpaid" | "incomplete" | "incomplete_expired" | "paused";
-            current_period_start?: components["schemas"]["TimestampUTC"];
-            current_period_end?: components["schemas"]["TimestampUTC"];
+            status: "active" | "trialing" | "past_due" | "canceled" | "unpaid" | "incomplete" | "incomplete_expired" | "paused";
+            /** @description Start date and time of the current cycle, in ISO 8601 UTC. */
+            current_period_start: components["schemas"]["TimestampUTC"];
+            /** @description End date and time of the current cycle, in ISO 8601 UTC. */
+            current_period_end: components["schemas"]["TimestampUTC"];
             /**
-             * @description Currency of the active cycle. `MXN` is Mexican pesos and `USD`, US dollars.
+             * @description Price currency — `MXN`: Mexican pesos; `USD`: US dollars.
              * @example MXN
              * @enum {string}
              */
-            currency?: "MXN" | "USD";
+            currency: "MXN" | "USD";
             /**
              * @description Billing cadence — `once`: One cycle with no automatic renewal; `month`: Monthly; `year`: Yearly.
              * @example month
              * @enum {string}
              */
-            billing_interval?: "month" | "year" | "once";
+            billing_interval: "month" | "year" | "once";
             /**
-             * @description `true` when the user has opted into overage billing on a `hybrid` plan. When so, `effective_limit` jumps from `included_validations` to `monthly_validation_limit`.
+             * @description `true` when overage billing is enabled. On a `hybrid` plan, `effective_limit` moves from `included_validations` to `monthly_validation_limit`.
              * @example false
              */
-            overage_enabled?: boolean;
+            overage_enabled: boolean;
             /**
-             * @description Validations included in the base quota before overage charges. `null` when the plan has no base quota.
+             * @description Number of validations included per monthly quota cycle before overage charges. `null` when the plan has no base quota.
              * @example 500
              */
-            included_validations?: number | null;
+            included_validations: number | null;
             /**
-             * @description Validation cap per subscription cycle. `0` allows no validations. On `hybrid` plans, it is the hard cap when `overage_enabled` is `true`; when it is `false`, `effective_limit` uses `included_validations`. On other models, it is the effective limit unless an admin override applies.
+             * @description Maximum number of validations per quota cycle. The cycle is monthly also on annual subscriptions and ends at `meta.quota.resets_at`. `0` allows no validations. On `hybrid` plans it is the cap when `overage_enabled=true`; without overage, `effective_limit` uses `included_validations`.
              * @example 10000
              */
-            monthly_validation_limit?: number;
+            monthly_validation_limit: number;
             /**
-             * @description Cap on registered beneficiaries per account. `-1` means uncapped; from `0`, the value is enforced as the limit.
+             * @description Maximum number of registered beneficiaries per account. `-1` means uncapped; from `0`, the value is enforced as the limit.
              * @example -1
              */
-            beneficiaries_max?: number;
+            beneficiaries_max: number;
             /** @description Maximum number of validations per import job. `0` allows no validation imports. */
-            bulk_validations_max?: number;
+            bulk_validations_max: number;
             /**
-             * @description Effective validation limit for the current cycle. It includes admin overrides and, on `hybrid` plans, the `overage_enabled` rule. This is the value used to decide whether a validation is served or rejected.
+             * @description Effective maximum number of validations for the current monthly quota cycle, which ends at `meta.quota.resets_at`. It includes the admin override, when one exists, and on `hybrid` plans the `overage_enabled` rule.
              * @example 500
              */
-            effective_limit?: number;
+            effective_limit: number;
             /**
              * @description `true` when `source` is `stripe`.
              * @example true
              */
-            is_stripe?: boolean;
+            is_stripe: boolean;
             /**
              * @description Stripe subscription identifier (`sub_...`). `null` when `source` is not `stripe`.
              * @example sub_1OaBcDeFgHiJk2
              */
-            stripe_subscription_id?: string | null;
+            stripe_subscription_id: string | null;
             /**
-             * @description Identifier of the base price the subscription is contracted on in Stripe (`price_...`). It may be an archived price if the catalog changed after subscribing. `null` when there is no contracted snapshot (for example, `source` is not `stripe`).
+             * @description Identifier of the contracted base price in Stripe (`price_...`). It may be an archived price. `null` when there is no contracted snapshot.
              * @example price_1OaBcDeFgHiJk2
              */
-            contracted_stripe_price_id?: string | null;
+            contracted_stripe_price_id: string | null;
             /**
              * @description Contracted unit amount of the base price, in the minor unit of `currency`. This is the price the subscription pays today, not the plan's catalog price. `null` when there is no contracted snapshot.
              * @example 8900
              */
-            contracted_unit_amount?: number | null;
+            contracted_unit_amount: number | null;
             /**
              * @description Quantity on the contracted base item. `null` when there is no contracted snapshot.
              * @example 1
              */
-            contracted_quantity?: number | null;
+            contracted_quantity: number | null;
             /**
              * @description Reason recorded when the subscription was granted by an admin. `null` when `source` is not `admin_granted`.
              * @example cortesía soporte
              */
-            grant_reason?: string | null;
+            grant_reason: string | null;
             /**
              * @description `true` when the subscription is scheduled to cancel at the end of the current cycle.
              * @example false
              */
-            cancel_at_period_end?: boolean;
+            cancel_at_period_end: boolean;
             /**
              * Format: date-time
-             * @description Date and time the cancellation is scheduled for, in ISO 8601 UTC. `null` when no cancellation is scheduled through `cancel_at`.
+             * @description Date and time the cancellation is scheduled for, in ISO 8601 UTC. `null` when no cancellation is scheduled.
              * @example 2026-04-30T10:15:00Z
              */
-            cancel_at?: string | null;
+            cancel_at: string | null;
             /**
              * Format: date-time
              * @description Date and time the cancellation took effect, in ISO 8601 UTC. `null` while the subscription is active.
              * @example 2026-04-30T10:15:00Z
              */
-            canceled_at?: string | null;
+            canceled_at: string | null;
             /**
              * Format: date-time
              * @description Date and time the trial period starts, in ISO 8601 UTC. `null` when there is no trial period.
              * @example 2026-04-30T10:15:00Z
              */
-            trial_start?: string | null;
+            trial_start: string | null;
             /**
              * Format: date-time
              * @description Date and time the trial period ends, in ISO 8601 UTC. `null` when there is no trial period.
              * @example 2026-04-30T10:15:00Z
              */
-            trial_end?: string | null;
+            trial_end: string | null;
         };
         /** @description Public status of the Banxico validation service, as returned by `GET /v1/status/banxico`. It shows the current operational status and a human-readable explanation. */
         BanxicoPublicStatus: {
             /**
-             * @description Aggregated service status — `operational`: all checks pass and latency is normal; `degraded`: partial issues (high latency or intermittent errors). A preventive warning that does not affect queries — for example, a certificate close to expiry — does not produce `degraded`: the service keeps operating normally; `down`: service unreachable; `unknown`: no current health data, because no check has run yet or because the last one is more than three times `check_interval_seconds` old (the automated check stopped running).
+             * @description Status of the Banxico verification service — `operational`: queries respond normally; `degraded`: there are partial problems, such as high latency or intermittent errors; `down`: the service does not respond; `unknown`: no current check, because there is none yet or the latest one exceeds three times `check_interval_seconds`.
              * @example operational
              * @enum {string}
              */
             status: "operational" | "degraded" | "down" | "unknown";
             /**
-             * @description Human-readable status label, resolved to the request locale.
+             * @description Human-readable label for `status`, in the language of the call: "Operational", "Degraded", "Down" or "No data".
              * @example Operativo
              */
             status_label: string;
             /**
-             * @description Short explanation of the current service status, resolved to the request locale.
+             * @description Short explanation of the current status, in the language of the call. The text varies with the cause of the status.
              * @example El servicio de verificación está operando normalmente.
              */
             message: string;
             /**
-             * @description Timestamp of the last health check executed. `null` when no check has been run yet. When `status` is `unknown` because the last check is too old, it keeps that check's date: it says since when there is no data.
+             * @description Date and time of the latest health check run, in ISO 8601 UTC. It is `null` when no check has run yet. When `status` is `unknown` because the latest check is too old, it keeps that check's date.
              * @example 2026-04-11T15:30:00Z
              */
             last_verified_at: components["schemas"]["TimestampUTC"] | null;
             /**
-             * @description Estimated service recovery time. Only set for a specific kind of transient degradation with a known recovery window; `null` in every other case, including other kinds of `degraded`.
+             * @description Estimated recovery date and time, in ISO 8601 UTC. It only comes when `status` is `degraded` because of a temporary wait with a known end; it is `null` in every other case, including other kinds of `degraded`.
              * @example null
              */
-            estimated_recovery_at?: components["schemas"]["TimestampUTC"] | null;
+            estimated_recovery_at: components["schemas"]["TimestampUTC"] | null;
             /**
-             * @description Cadence (in seconds) of the automated health check that feeds this status. It is read live from the configured schedule, so a change takes effect without a deploy; when no cadence is configured, it is `300`.
+             * @description Cadence of the automated health check, in seconds. It is `300` by default and can change with the check configuration.
              * @example 300
              */
-            check_interval_seconds?: number;
+            check_interval_seconds: number;
         };
         /** @description JSON:API resource carrying the current public status snapshot. */
         BanxicoPublicStatusResource: components["schemas"]["JsonApiResourceBase"] & {
@@ -6009,41 +6452,46 @@ export interface components {
         BanxicoPublicStatusResponse: components["schemas"]["SuccessEnvelope"] & {
             data: components["schemas"]["BanxicoPublicStatusResource"];
         };
-        /** @description Time series of Banxico validation service health metrics, bucketed by time interval, as returned by `GET /v1/status/banxico/timeseries`. */
+        /**
+         * @description Health series of the Banxico verification service, bucketed by
+         *     interval, as returned by `GET /v1/status/banxico/timeseries`.
+         */
         BanxicoPublicTimeseries: {
             /**
-             * @description Reported metric — `probe_latency`: average health probe latency in milliseconds; `verdict`: the bucket's Banxico verdict, encoded as a number.
+             * @description Series metric — `probe_latency`: Average probe latency, in milliseconds; `verdict`: Code of each bucket's latest check.
              * @example probe_latency
              * @enum {string}
              */
             metric?: "probe_latency" | "verdict";
             /**
-             * @description Total time window covered by the series (`1h`, `8h`, `12h`, `24h`, or `7d`).
+             * @description Window covered by the series — `1h`: Last hour; `8h`: Last 8 hours; `12h`: Last 12 hours; `24h`: Last 24 hours; `7d`: Last 7 days.
              * @example 24h
              * @enum {string}
              */
             window?: "1h" | "8h" | "12h" | "24h" | "7d";
             /**
-             * @description Unit of the values — `ms`: milliseconds, when `metric` is `probe_latency`; `verdict`: a categorical code rather than a magnitude, when `metric` is `verdict`.
+             * @description Unit of `value` — `ms`: Milliseconds, with `probe_latency`; `verdict`: Categorical code, with `verdict`.
              * @example ms
+             * @enum {string}
              */
-            unit?: string;
+            unit?: "ms" | "verdict";
             /**
-             * @description Size of each interval in minutes — `1`: For the `1h` window; `60`: For the `8h`, `12h`, `24h` and `7d` windows.
+             * @description Size of each bucket, in minutes — `1`: With the `1h` window; `60`: With `8h`, `12h`, `24h`, and `7d`.
              * @example 60
+             * @enum {integer}
              */
-            bucket_size_minutes?: number;
-            /** @description Data points in chronological order. Each point contains `ts` (bucket start timestamp) and `value` (number in ms for `probe_latency`; verdict code for `verdict`). */
+            bucket_size_minutes?: 1 | 60;
+            /** @description Points per bucket, in chronological order. Buckets with no checks do not appear; the list can be empty. */
             points?: {
                 ts?: components["schemas"]["TimestampUTC"];
                 /**
-                 * @description Metric value for the bucket — number in milliseconds (bucket average) for `probe_latency`; verdict code `0`/`1`/`2` (`2`=up, `1`=degraded, `0`=down/unknown, taken from the bucket's most recent check) for `verdict`. `null` for buckets with no readings for that metric.
+                 * @description Bucket value — with `probe_latency`, average latency in milliseconds; with `verdict`, code of the latest check (`2` up, `1` degraded, `0` down or unknown). `null` when the bucket has no reading for the metric.
                  * @example 182.5
                  */
                 value?: number | null;
             }[];
         };
-        /** @description JSON:API resource carrying the timeseries for the requested metric/window pair. */
+        /** @description JSON:API resource carrying the series for the requested metric and window pair. */
         BanxicoPublicTimeseriesResource: components["schemas"]["JsonApiResourceBase"] & {
             /**
              * @description JSON:API resource type. Always `banxico_public_timeseries`.
@@ -6052,13 +6500,18 @@ export interface components {
              */
             type: "banxico_public_timeseries";
             /**
-             * @description Identifier derived from the metric/window pair (`<metric>_<window>`).
+             * @description Identifier derived from the metric and window (`<metric>_<window>`).
              * @example probe_latency_24h
              */
             id: string;
             attributes: components["schemas"]["BanxicoPublicTimeseries"];
         };
-        /** @description Response from `GET /v1/status/banxico/timeseries`. Data points bucketed by time interval for the requested metric and window. Only exposes safe metrics (`probe_latency`, `verdict`); invalid query values silently fall back to defaults (`probe_latency`, `24h`). */
+        /**
+         * @description Response from `GET /v1/status/banxico/timeseries`, with the
+         *     series for the requested metric and window. It only exposes
+         *     `probe_latency` and `verdict`; a value outside the list is
+         *     treated as `probe_latency` or `24h`.
+         */
         BanxicoPublicTimeseriesResponse: components["schemas"]["SuccessEnvelope"] & {
             data: components["schemas"]["BanxicoPublicTimeseriesResource"];
         };
@@ -6279,18 +6732,18 @@ export interface components {
              */
             text_en: string;
             /**
-             * @description Visual indicator — `check`: Included in the plan, with a success mark; `cross`: Not included or unavailable, with a muted mark.
+             * @description Visual indicator — `check`: Included in the plan; `cross`: Not included or unavailable.
              * @example check
              * @enum {string}
              */
             icon: "check" | "cross";
             /**
-             * @description Feature position within the plan. The server normalizes the value to multiples of `10` when it is saved through administration.
+             * @description Feature position within the plan. Lower values appear first.
              * @example 10
              */
             sort_order: number;
             /**
-             * @description `true` when the feature is active. User-facing catalogs include only active features; administration returns all of them.
+             * @description `true` when the feature is active. User-facing catalogs include only active ones.
              * @example true
              */
             is_active: boolean;
@@ -6340,7 +6793,7 @@ export interface components {
              * @example pro
              */
             id: string;
-            /** @description The resource's own data, kept apart from its identity. */
+            /** @description Public plan data. */
             attributes: {
                 /**
                  * @description Unique, human-readable plan identifier. It has the same value as `id`.
@@ -6359,12 +6812,12 @@ export interface components {
                  */
                 billing_model: "free" | "tiered" | "metered" | "hybrid";
                 /**
-                 * @description Validation cap per subscription cycle. `0` allows no validations.
+                 * @description Validation cap per quota cycle, monthly also on annual subscriptions and ending at `meta.quota.resets_at`. On `hybrid` plans it applies only with overage enabled; without it, the cap is `included_validations`. `0` allows no validations.
                  * @example 5000
                  */
                 monthly_validation_limit: number;
                 /**
-                 * @description Validations included in the base quota before overage charges. `null` when the plan has no base quota.
+                 * @description Validations included in the base quota before overage charges. `null` or `0` when the plan defines no base quota.
                  * @example 5000
                  */
                 included_validations: number | null;
@@ -6379,11 +6832,11 @@ export interface components {
                  */
                 is_default: boolean;
                 /**
-                 * @description Sort position used to order the plan within the catalog (ascending).
+                 * @description Plan position within the catalog. Lower values appear first.
                  * @example 20
                  */
                 sort_order: number;
-                /** @description Active plan prices, one per currency, billing interval, and pricing-kind combination. */
+                /** @description Active plan prices in the current billing mode, one per currency, billing interval, and pricing-kind combination, ordered by currency, interval, and kind. */
                 prices: components["schemas"]["PlanPriceAttributes"][];
                 /** @description Active bilingual plan features, ordered by `sort_order`. */
                 features: components["schemas"]["PlanFeature"][];
@@ -6394,7 +6847,7 @@ export interface components {
             /** @description List of public plans. */
             data: components["schemas"]["PublicPlanResource"][];
         };
-        /** @description JSON:API comparison resource with plans as columns and features as rows. */
+        /** @description JSON:API comparison resource with plans as columns and features as rows. It carries no `id`: the comparison is not a record. */
         PlanComparisonResource: {
             /**
              * @description JSON:API resource type. Always `plan_comparison`.
@@ -6402,18 +6855,18 @@ export interface components {
              * @enum {string}
              */
             type: "plan_comparison";
-            /** @description The resource's own data, kept apart from its identity. */
+            /** @description Comparison data. */
             attributes: {
                 /** @description Columns, in public-catalog order. */
                 plans: {
                     /**
                      * @description Plan identifier used in the URL and across the interface.
-                     * @example basic
+                     * @example personal
                      */
                     slug: string;
                     /**
                      * @description Plan name shown as the column heading.
-                     * @example Basic
+                     * @example Personal
                      */
                     name: string;
                     /**
@@ -6422,7 +6875,7 @@ export interface components {
                      */
                     is_default: boolean;
                 }[];
-                /** @description Comparison dimensions, in their configured order. */
+                /** @description Comparison dimensions, in their configured order. Rows with no cells for the visible plans are omitted. */
                 rows: {
                     /**
                      * @description Identifier of the comparison row, stable across languages.
@@ -6439,17 +6892,20 @@ export interface components {
                      * @example Validations included per month
                      */
                     label_en: string;
-                    /** @description One cell per plan slug. `type: bool` uses `value` (included / not included); `type: text` uses `text_es`/`text_en`. */
+                    /** @description One cell per plan slug. A column may have no cell in the row. */
                     cells: {
                         [key: string]: {
                             /**
-                             * @description Cell type. `bool` for an included/not-included cell; `text` for a bilingual text cell.
+                             * @description Cell type — `bool`: Included or not included, in `value`; `text`: Bilingual text, in `text_es` and `text_en`.
                              * @example bool
                              * @enum {string}
                              */
                             type: "bool" | "text";
+                            /** @description `true` when the plan includes the dimension, in `bool` cells. `null` when the cell is `text`. */
                             value: boolean | null;
+                            /** @description Spanish text of the `text` cell. `null` when the cell is `bool`. */
                             text_es: string | null;
+                            /** @description English text of the `text` cell. `null` when the cell is `bool`. */
                             text_en: string | null;
                         };
                     };
@@ -6460,10 +6916,10 @@ export interface components {
         PlanComparisonResponse: components["schemas"]["SuccessEnvelope"] & {
             data: components["schemas"]["PlanComparisonResource"];
         };
-        /** @description Account validation quota for the current subscription cycle. */
+        /** @description Validation quota data of the account in the current cycle. */
         UsageSummary: {
             /**
-             * @description Unique, human-readable plan identifier. It corresponds to the user's active plan.
+             * @description Unique, human-readable plan identifier. It is the account's active plan.
              * @example free
              */
             plan_slug: string;
@@ -6471,29 +6927,29 @@ export interface components {
              * @description Plan name shown in the interfaces.
              * @example Pro
              */
-            plan_name?: string;
+            plan_name: string;
             /**
-             * @description Effective validation limit for the current cycle.
+             * @description Maximum number of validations in the current cycle; with `quota_kind=trial`, the units of the trial allowance. It is `0` or lower when the quota is exhausted from the start.
              * @example 5000
              */
             limit: number;
             /**
-             * @description Validations consumed in the current cycle.
+             * @description Number of validations consumed in the current cycle; it can exceed `limit` with overage.
              * @example 1284
              */
             used: number;
             /**
-             * @description Validations available in the current cycle (`max(0, limit - used)`).
+             * @description Number of validations available in the current cycle (`max(0, limit - used)`).
              * @example 3716
              */
             remaining: number;
             /**
-             * @description Percentage of the limit consumed in the current cycle, rounded to 2 decimals. It can exceed 100 when there is overage.
+             * @description Percentage of `limit` consumed, rounded to two decimals and uncapped: it can exceed `100`. It is `100` when `limit` is `0` or lower.
              * @example 70.5
              */
             used_percent: number;
             /**
-             * @description `ok` (<70%), `warn` (70-89%), `danger` (≥90% or exhausted quota).
+             * @description Alert level by `used_percent` — `ok`: Below `70`; `warn`: From `70` and below `90`; `danger`: From `90`, or `limit` of `0` or lower.
              * @example warn
              * @enum {string}
              */
@@ -6501,244 +6957,278 @@ export interface components {
             resets_at: components["schemas"]["TimestampUTC"];
             next_reset_at: components["schemas"]["TimestampUTC"];
             /**
-             * @description Where this quota comes from: `cycle` (the usual subscription cycle) or `trial` (an unclaimed account's initial trial allowance). Additive.
+             * @description Percentage of `limit` consumed, rounded to two decimals and capped at `100`. It is `100` when `limit` is `0` or lower.
+             * @example 42
+             */
+            percentage: number;
+            /**
+             * @description Quota alert level — `ok`: `percentage` below `80`; `warn`: From `80` and below `100`; `exceeded`: `100`, or `limit` of `0` or lower.
+             * @example ok
+             * @enum {string}
+             */
+            threshold: "ok" | "warn" | "exceeded";
+            /**
+             * @description Where the quota comes from — `cycle`: Current subscription cycle; `trial`: Initial trial allowance of an account with no claimed plan.
              * @example cycle
              * @enum {string}
              */
-            quota_kind?: "cycle" | "trial";
+            quota_kind: "cycle" | "trial";
             /**
-             * @description `true` when this quota replenishes at the next cycle. `false` for `quota_kind=trial`.
+             * @description `true` when the quota replenishes at the start of the next cycle; `false` when `quota_kind` is `trial`.
              * @example true
              */
-            renews?: boolean;
+            renews: boolean;
             /**
              * @description The plan's billing model — `free`: No charge; `tiered`: Fixed quota per cycle; `metered`: Usage-based billing; `hybrid`: Included validations and metered overage up to `limit`.
              * @example hybrid
              * @enum {string}
              */
-            billing_model?: "free" | "tiered" | "metered" | "hybrid";
+            billing_model: "free" | "tiered" | "metered" | "hybrid";
             /**
-             * @description `true` when overage is enabled: validations above `included_validations` are billed separately and `limit` is the plan's cap. Additive.
+             * @description `true` when overage is enabled: validations above `included_validations` are billed separately and `limit` is the plan's cap.
              * @example true
              */
-            overage_enabled?: boolean;
+            overage_enabled: boolean;
             /**
-             * @description Validations included in the plan per cycle. `null` when the plan does not separate what is included from the limit. Additive.
+             * @description Number of validations included in the plan per cycle. `null` when the plan does not separate what is included from the limit.
              * @example 650
              */
-            included_validations?: number | null;
+            included_validations: number | null;
         };
-        /** @description Monthly usage history for the requested number of months. */
+        /** @description Response from `GET /v1/usage/history`: validation usage per quota period. */
         GetUsageHistoryAttributes: {
             /** @description Response body, in the JSON:API envelope. */
-            data?: {
+            data: {
                 /**
                  * @description JSON:API resource type. Always `usage_history`.
                  * @example usage_history
                  * @enum {string}
                  */
-                type?: "usage_history";
-                /** @description History data: the month count and the per-month usage. */
-                attributes?: {
+                type: "usage_history";
+                /** @description History data: the month count and the usage per period. */
+                attributes: {
                     /**
-                     * @description Number of months the returned history covers.
+                     * @description Number of months with a record requested, already adjusted between `1` and `24`; it can carry fewer rows when there are not that many records.
                      * @example 6
                      */
-                    months?: number;
-                    /** @description One entry per month, most recent first. */
-                    history?: {
+                    months: number;
+                    /** @description One row per month in which a quota period started, most recent first. */
+                    history: {
                         /**
-                         * @description Month the row belongs to, in `YYYY-MM` format.
+                         * @description Month in which the quota period started, in `YYYY-MM` format.
                          * @example 2026-04
                          */
-                        period?: string;
+                        period: string;
                         /**
-                         * @description Number of validations consumed that month.
+                         * @description Number of validations consumed in the periods that started that month.
                          * @example 420
                          */
-                        used?: number;
+                        used: number;
                         /**
-                         * @description Monthly limit shown alongside that row's usage.
-                         *
-                         *     **It is not the limit that applied that month**: it is today's limit, repeated on every row. If the plan changed along the way, earlier months are shown against a cap that was not theirs at the time. The row flag says so.
+                         * @description Maximum number of validations in today's current cycle, repeated on every row. **It is not the limit that applied in that period.**
                          * @example 1000
                          */
-                        limit_at_time?: number;
+                        limit_at_time: number;
                         /**
-                         * @description `true` when the limit shown on the row is today's and not that month's. Always `true`, because limit history is not stored.
+                         * @description `true` when the row limit is today's and not that period's. It is always `true`.
                          * @example true
                          */
-                        limit_is_current_snapshot?: boolean;
+                        limit_is_current_snapshot: boolean;
                     }[];
                 };
             };
         };
-        /** @description Account usage by operation type during the requested period. */
+        /** @description Response from `GET /v1/usage/breakdown`: usage by billable operation in the requested month. */
         GetUsageBreakdownAttributes: {
             /** @description Response body, in the JSON:API envelope. */
-            data?: {
+            data: {
                 /**
                  * @description JSON:API resource type. Always `usage_breakdown`.
                  * @example usage_breakdown
                  * @enum {string}
                  */
-                type?: "usage_breakdown";
-                /** @description Breakdown data: the period and the per-operation usage. */
-                attributes?: {
+                type: "usage_breakdown";
+                /** @description Breakdown data: the month and the per-operation usage. */
+                attributes: {
                     /**
-                     * @description Month the breakdown belongs to, in `YYYY-MM` format.
+                     * @description Month broken down, in `YYYY-MM` format; `current` resolves to the current month in `America/Mexico_City`.
                      * @example 2026-04
                      */
-                    period?: string;
-                    /** @description One entry per operation type, with what each consumed. */
-                    operations?: {
+                    period: string;
+                    /** @description One row per operation with a record that month, in alphabetical order; empty when there is no record. */
+                    operations: {
                         /**
-                         * @description Operation the usage belongs to.
+                         * @description Billable operation — `validation`: Validations; `sms_2fa`: SMS codes for 2-factor authentication (2FA).
                          * @example validation
+                         * @enum {string}
                          */
-                        operation?: string;
+                        operation: "validation" | "sms_2fa";
                         /**
-                         * @description Number of validations that operation consumed over the period.
+                         * @description Number consumed by that operation in the periods that started that month.
                          * @example 380
                          */
-                        used?: number;
+                        used: number;
                         /**
-                         * @description Effective limit of the current cycle, the same as `GET /v1/usage/summary` and `X-Quota-Limit`; with overage enabled it is the plan's cap. It is today's limit, repeated on every row.
-                         * @example 13000
+                         * @description Maximum number of validations in today's current cycle, repeated on every row; with overage enabled it is the plan's cap.
+                         * @example 1000
                          */
-                        limit?: number;
+                        limit: number;
                     }[];
                 };
             };
         };
-        /** @description Rate limits that apply to the account. */
+        /** @description Response from `GET /v1/usage/limits`: rate limits that apply to the account. */
         GetUsageLimitsAttributes: {
             /** @description Response body, in the JSON:API envelope. */
-            data?: {
+            data: {
                 /**
                  * @description JSON:API resource type. Always `usage_limits`.
                  * @example usage_limits
                  * @enum {string}
                  */
-                type?: "usage_limits";
-                /** @description Limits data: the per-context limits and their notes. */
-                attributes?: {
-                    /** @description Rate limits by context. Each entry carries only the ones that context applies: `api` carries `key_per_minute`, `credential_per_minute`, `ip_ceiling_per_minute` and `ip_per_minute`; `webhooks`, `host_per_minute` and `host_global_per_minute`; `login`, the four IP and email ones. `key_per_minute` and `host_per_minute` are set by the account plan. */
-                    rate_limits?: {
-                        [key: string]: {
+                type: "usage_limits";
+                /** @description Limits data: the per-context limits and their note. */
+                attributes: {
+                    /** @description Rate limits by context: `api`, `webhooks`, and `login`. Each context carries only the limits it applies. */
+                    rate_limits: {
+                        /** @description Limits for API requests, per minute. */
+                        api: {
                             /**
-                             * @description Requests per minute for one key of the account on the API, per its plan. It governs authenticated requests.
+                             * @description Maximum number of authenticated requests per minute for the account, all its keys together, per its plan.
                              * @example 240
                              */
-                            key_per_minute?: number;
+                            key_per_minute: number;
                             /**
-                             * @description Requests per minute for a credential that is not the account key, such as the token of a connected app (the MCP server, for example) or an `adm_` key. It is counted separately and applies together with `key_per_minute`.
+                             * @description Additional per-minute cap for a credential that is not the account key, such as a connected app token. Those requests also count toward `key_per_minute`, and whichever cap runs out first applies.
                              * @example 120
                              */
                             credential_per_minute?: number;
                             /**
-                             * @description Ceiling of requests per minute per IP address for authenticated requests, all keys from one origin together.
+                             * @description Maximum number of anonymous requests, without a key, per IP address per minute.
+                             * @example 80
+                             */
+                            ip_per_minute?: number;
+                            /**
+                             * @description Maximum number of authenticated requests per IP address per minute, all keys from one origin together.
                              * @example 1200
                              */
                             ip_ceiling_per_minute?: number;
+                        };
+                        /** @description Limits for outbound webhook deliveries, per minute. */
+                        webhooks: {
                             /**
-                             * @description Webhook deliveries per minute the account may send to a single destination host, per its plan.
+                             * @description Maximum number of webhook deliveries per minute the account may send to a single destination host, per its plan.
                              * @example 60
                              */
-                            host_per_minute?: number;
+                            host_per_minute: number;
                             /**
-                             * @description Cap on webhook deliveries per minute to a single destination host, all customers together.
+                             * @description Maximum number of webhook deliveries per minute to a single destination host, all customers together.
                              * @example 600
                              */
-                            host_global_per_minute?: number;
-                            /** @description Maximum requests per IP address per minute. On `api` it only governs anonymous requests, without a key. */
+                            host_global_per_minute: number;
+                        };
+                        /** @description Limits for sign-in attempts, per IP and per email address. */
+                        login: {
+                            /**
+                             * @description Maximum number of attempts per IP address per minute.
+                             * @example 5
+                             */
                             ip_per_minute?: number;
-                            /** @description Maximum requests per IP address per hour. */
+                            /**
+                             * @description Maximum number of attempts per IP address per hour.
+                             * @example 20
+                             */
                             ip_per_hour?: number;
-                            /** @description Maximum requests per email per minute. */
+                            /**
+                             * @description Maximum number of attempts per email address per minute.
+                             * @example 5
+                             */
                             email_per_minute?: number;
-                            /** @description Maximum requests per email per hour. */
+                            /**
+                             * @description Maximum number of attempts per email address per hour.
+                             * @example 15
+                             */
                             email_per_hour?: number;
                         };
                     };
-                    /** @description Human-readable notes about the limits, resolved to the request locale. */
-                    notes?: string[];
+                    /** @description A single human-readable note about the limits, in the request locale. */
+                    notes: string[];
                 };
             };
         };
-        /** @description JSON:API resource carrying the validation heatmap. */
+        /** @description JSON:API resource carrying the validation heatmap, with no `id`: it is not a record. */
         UsageHeatmapResource: {
             /**
              * @description JSON:API resource type. Always `usage_heatmap`.
              * @example usage_heatmap
              * @enum {string}
              */
-            type?: "usage_heatmap";
-            /** @description Heatmap data: the window in days, the maximum value, and the cells. */
-            attributes?: {
+            type: "usage_heatmap";
+            /** @description Heatmap data: the window in days, the cells, and the maximum value. */
+            attributes: {
                 /**
-                 * @description Heatmap window in days (typically 30 or 90).
+                 * @description Number of days in the window applied, already adjusted between `1` and `90`.
                  * @example 30
                  */
-                days?: number;
-                /**
-                 * @description Maximum `count` value across all cells; useful for scaling color intensity when rendering.
-                 * @example 48
-                 */
-                max_count?: number;
-                /** @description Map cells; each entry is a (`day_of_week`, `hour_of_day`) combination with its count. */
-                buckets?: {
+                days: number;
+                /** @description Cells with at least one validation, ordered by `day_of_week` and `hour_of_day`; empty with no validations in the window. */
+                buckets: {
                     /**
-                     * @description Day of week in the viewer's local timezone (0 = Sunday … 6 = Saturday).
-                     * @example 0
+                     * @description Day of week in the profile time zone — `0`: Sunday; `1`: Monday; `2`: Tuesday; `3`: Wednesday; `4`: Thursday; `5`: Friday; `6`: Saturday.
+                     * @example 1
                      */
-                    day_of_week?: number;
+                    day_of_week: number;
                     /**
-                     * @description Hour of day (0-23) in the viewer's local timezone.
-                     * @example 0
+                     * @description Hour of day, from `0` to `23`, in the profile time zone.
+                     * @example 9
                      */
-                    hour_of_day?: number;
+                    hour_of_day: number;
                     /**
-                     * @description Number of validations in this cell during the window.
+                     * @description Number of validations created in that cell during the window.
                      * @example 12
                      */
-                    count?: number;
+                    count: number;
                 }[];
+                /**
+                 * @description Maximum number of validations across all cells; it is `0` when `buckets` comes back empty.
+                 * @example 48
+                 */
+                max_count: number;
             };
         };
-        /** @description Response from `GET /v1/usage/heatmap` with validation density by weekday and hour. */
+        /** @description Response from `GET /v1/usage/heatmap`: validations by day of week and hour in the profile time zone. */
         GetUsageHeatmapResponse: components["schemas"]["SuccessEnvelope"] & {
             data: components["schemas"]["UsageHeatmapResource"];
         };
-        /** @description Aggregate indicators for the account's validations. */
+        /** @description Aggregate indicators for the active organization's validations (`scope`: `self`), excluding withdrawn and playground validations. */
         InsightsOverviewAttributes: {
             /**
-             * @description Number of validations in the scope, with no date bound.
+             * @description Lifetime number of validations in the scope, excluding withdrawn and playground validations.
              * @example 1240
              */
-            total?: number;
+            total: number;
             /**
              * @description Number of validations created on the current calendar day, in the authenticated user's time zone.
              * @example 37
              */
-            today?: number;
+            today: number;
             /**
              * @description Number of validations created on the previous calendar day, in the authenticated user's time zone.
              * @example 42
              */
-            yesterday?: number;
+            yesterday: number;
             /**
-             * @description Percentage of validations with a `valid` verdict out of the total, expressed from 0 to 100.
+             * @description Percentage of validations with a Banxico `valid` verdict out of the total, from 0 to 100 and rounded to one decimal place. Returns `0` when the total is `0`.
              * @example 94.2
              */
-            success_rate?: number;
+            success_rate: number;
             /**
-             * @description Average processing time over the last 24 hours, in milliseconds.
+             * @description Average processing time over the last 24 hours, in milliseconds and rounded to an integer. Only validations with that measurement count; returns `0` when there are none.
              * @example 810
              */
-            avg_latency_ms?: number;
+            avg_latency_ms: number;
             /**
-             * @description Banxico verdict distribution for the last 7 days. Keys are `banxico_status` values (`valid`, `not_found`, `cep_unavailable`, `invalid`, `returned`, `error`, or `pending`); missing values imply zero.
+             * @description Banxico verdict distribution for the last 7 days. Keys are `banxico_status` values (`valid`, `not_found`, `cep_unavailable`, `invalid`, `returned`, `error`, or `pending`) and only those with validations are present; with no data, an empty object `{}`.
              * @example {
              *       "valid": 210,
              *       "invalid": 8,
@@ -6747,95 +7237,146 @@ export interface components {
              *       "returned": 1
              *     }
              */
-            by_banxico_7d?: {
+            by_banxico_7d: {
                 [key: string]: number;
             };
             /**
-             * @description Data scope — `self`: Only the authenticated user's validations; `global`: All platform validations (administrators only).
+             * @description Data scope — `self`: Only the active organization's validations. Always `self`.
              * @example self
              * @enum {string}
              */
-            scope?: "self" | "global";
+            scope: "self";
         };
-        /** @description Validation time series whose points contain volume or latency metrics according to `metric`. */
+        /** @description Time-series data point (the exact shape depends on `metric`). */
+        InsightsTrendsSeriesPoint: {
+            /**
+             * @description Start of the interval: the UTC instant that starts the hour in `24h` (`YYYY-MM-DD HH:00`), the viewer's local day in `7d`/`30d`, and the local Monday of their week in `90d` (both `YYYY-MM-DD`).
+             * @example 2026-12-22
+             */
+            bucket: string;
+            /**
+             * @description Number of validations in the interval. Only with `metric=volume`.
+             * @example 37
+             */
+            total?: number;
+            /**
+             * @description Number of manual (`direct`) validations in the interval. Only with `metric=volume`.
+             * @example 10
+             */
+            direct?: number;
+            /**
+             * @description Number of OCR (`ocr`) validations in the interval. Only with `metric=volume`.
+             * @example 27
+             */
+            ocr?: number;
+            /**
+             * @description Number of validations with a Banxico `valid` verdict in the interval. Only with `metric=volume`.
+             * @example 35
+             */
+            valid?: number;
+            /**
+             * @description Number of validations with `failed` or `error` status in the interval. Only with `metric=volume`.
+             * @example 1
+             */
+            errored?: number;
+            /**
+             * @description Approximate 50th percentile of processing time, in milliseconds. Only with `metric=latency`.
+             * @example 720
+             */
+            p50?: number;
+            /**
+             * @description Approximate 95th percentile of processing time, in milliseconds. Only with `metric=latency`.
+             * @example 2100
+             */
+            p95?: number;
+            /**
+             * @description Approximate 99th percentile of processing time, in milliseconds. Only with `metric=latency`.
+             * @example 3400
+             */
+            p99?: number;
+            /**
+             * @description Average processing time in the interval, in milliseconds and rounded to an integer. Only with `metric=latency`.
+             * @example 810
+             */
+            avg?: number;
+        };
+        /** @description Validation time series for the active organization (`scope`: `self`), whose points contain volume or latency metrics according to `metric`. */
         InsightsTrendsAttributes: {
             /**
-             * @description Time window of the series: `24h` (last 24 hours), `7d` (last 7 days), `30d` (last 30 days), or `90d` (last 90 days).
+             * @description Time window of the series: `24h` (last 24 hours), `7d` or `30d` (the viewer's local days, including today), or `90d` (last 13 local weeks including the current one).
              * @example 7d
              * @enum {string}
              */
-            range?: "24h" | "7d" | "30d" | "90d";
+            range: "24h" | "7d" | "30d" | "90d";
             /**
-             * @description Metric represented — `volume`: validation counts stacked by type; `latency`: processing times in percentiles.
+             * @description Metric represented — `volume`: validation counts stacked by type; `latency`: processing times (percentiles and `avg` average, measured times only).
              * @example volume
              * @enum {string}
              */
-            metric?: "volume" | "latency";
+            metric: "volume" | "latency";
             /**
-             * @description Data scope — `self`: Only the authenticated user's validations; `global`: All platform validations (administrators only).
+             * @description Data scope — `self`: Only the active organization's validations. Always `self`.
              * @example self
              * @enum {string}
              */
-            scope?: "self" | "global";
-            /** @description Data points in chronological order. The shape of each point depends on `metric`: for `volume` it includes `bucket`, `total`, `direct`, `ocr`, `valid`, `errored`; for `latency` it includes `bucket`, `p50`, `p95`, `p99`, `avg`. The `bucket` key is the UTC instant that starts the hour in `24h` (`YYYY-MM-DD HH:00`), the viewer's local day in `7d`/`30d`, and the local Monday of their week in `90d` (both `YYYY-MM-DD`). */
-            series?: {
-                [key: string]: unknown;
-            }[];
+            scope: "self";
+            /** @description Points with data, in chronological order; intervals without validations are omitted. The shape of each point depends on `metric`. */
+            series: components["schemas"]["InsightsTrendsSeriesPoint"][];
         };
-        /** @description Ranking of the account's banks by the requested metric. */
+        /** @description Ranking of receiving banks by the requested metric, last 30 days, for the active organization (`scope`: `self`). */
         InsightsTopBanksAttributes: {
             /**
              * @description Ranking metric — `volume`: banks ordered by validation count; `errors`: banks ordered by error rate.
              * @example volume
              * @enum {string}
              */
-            metric?: "volume" | "errors";
+            metric: "volume" | "errors";
             /**
-             * @description Data scope — `self`: Only the authenticated user's validations; `global`: All platform validations (administrators only).
+             * @description Data scope — `self`: Only the active organization's validations. Always `self`.
              * @example self
              * @enum {string}
              */
-            scope?: "self" | "global";
-            /** @description List of banks ordered by the selected metric. */
-            banks?: {
+            scope: "self";
+            /** @description List of banks ordered by the selected metric; with `errors`, ties in rate go to the higher volume first. */
+            banks: {
                 /**
-                 * @description SPEI code (5 digits) of the resolved bank.
+                 * @description Receiving bank code as recorded on the validations, usually the SPEI code (4 or 5 digits).
                  * @example 40012
                  */
                 bank_code?: string;
                 /**
-                 * @description Official name of the bank, resolved from its `bank_code`.
+                 * @description Receiving bank name stored with the validations; when missing, the one resolved from `bank_code`, and `—` when it cannot be resolved.
                  * @example BBVA
                  */
                 bank_name?: string;
                 /**
-                 * @description Number of validations for the bank in the period.
+                 * @description Number of validations to the bank in the last 30 days.
                  * @example 180
                  */
                 total?: number;
                 /**
-                 * @description Number of validations with a `valid` verdict in the period.
+                 * @description Number of validations with a Banxico `valid` verdict in the last 30 days.
                  * @example 175
                  */
                 valid?: number;
                 /**
-                 * @description Bank error rate: percentage of validations with `failed` or `error` status out of the total, from 0 to 100.
+                 * @description Bank error rate: percentage of validations with `failed` or `error` status out of the total, from 0 to 100 and rounded to two decimal places.
                  * @example 2.78
                  */
                 error_rate?: number;
             }[];
         };
-        /** @description Ranking of the account's beneficiaries by validations during the last 90 days. */
+        /** @description Ranking of beneficiaries by validations during the last 90 days, for the active organization. */
         InsightsTopBeneficiariesAttributes: {
-            /** @description Beneficiary ranking, ordered from highest to lowest by `count` (validations to that beneficiary in the last 90 days). */
+            /** @description Beneficiary ranking, ordered from highest to lowest by `count` (validations to that beneficiary in the last 90 days). Grouped by label, bank, and last 4 digits: two accounts matching on all three are summed into one entry. */
             beneficiaries: {
                 /**
-                 * @description Saved beneficiary label. When there is no saved label, the normalized name of the receiving bank.
+                 * @description Saved beneficiary label. When there is no saved label, the detected receiving bank name, and `—` when that is also unknown.
                  * @example Proveedor Norte
                  */
                 label: string;
                 /**
-                 * @description Receiving bank name, taken from the saved beneficiary or captured by OCR.
+                 * @description Receiving bank name: from the saved beneficiary, resolved from its code, or as detected, in that order; `—` when unknown.
                  * @example BBVA MEXICO
                  */
                 bank_name: string;
@@ -6845,7 +7386,7 @@ export interface components {
                  */
                 account_last4: string;
                 /**
-                 * @description Number of validations to this beneficiary in the period.
+                 * @description Number of validations to this beneficiary in the last 90 days.
                  * @example 48
                  */
                 count: number;
@@ -6854,215 +7395,220 @@ export interface components {
         /** @description Entry in the bank ranking by verified volume. */
         FinanceTopBank: {
             /**
-             * @description SPEI code (5 digits) of the resolved bank.
+             * @description Normally the bank's 5-digit SPEI code; with no normalized bank, it is the value that was sent.
              * @example 40012
              */
-            bank_code?: string;
+            bank_code: string;
             /**
-             * @description Official name of the bank, resolved from its `bank_code`.
+             * @description The name saved in the validation or, if missing, the one matching `bank_code`. If `bank_code` is not a 4- or 5-digit code, it repeats its value. It may be empty when unresolved.
              * @example BBVA México
              */
-            bank_name?: string;
+            bank_name: string;
             /**
-             * @description Number of transfers for this bank in the period.
+             * @description Number of validations for this bank in the month, with any verdict.
              * @example 71
              */
-            count?: number;
+            count: number;
             /**
-             * @description Transfers with `valid` result (verified in CEP).
+             * @description Number of those validations with `valid` verdict.
              * @example 64
              */
-            valid?: number;
+            valid: number;
             /**
-             * @description Total volume in MXN of verified transfers.
+             * @description Summed amount in MXN of validations with `valid` verdict, rounded to two decimals.
              * @example 412000
              */
-            verified_volume?: number;
+            verified_volume: number;
         };
-        /** @description Account financial indicators for a calendar month, with aggregates, breakdowns, and comparison with the previous month. */
+        /** @description Indicators for the calendar month in the viewer's time zone, with counts, amounts, breakdowns, and comparison with the previous month. */
         FinanceSummaryAttributes: {
-            /** @description Time range of the summary (full calendar month, in the account owner's timezone). */
-            period?: {
+            /** @description Summary range: the full calendar month in the viewer's time zone. */
+            period: {
                 /**
-                 * @description Month in `YYYY-MM` format.
+                 * @description Month queried, in `YYYY-MM` format.
                  * @example 2026-04
                  */
-                month?: string;
+                month: string;
                 /**
-                 * @description Start of the month in UTC, in `YYYY-MM-DD HH:MM:SS` format.
+                 * @description Start date and time of the month in UTC, in `YYYY-MM-DD HH:MM:SS` format. The range includes this instant.
                  * @example 2026-04-01 06:00:00
                  */
-                from_utc?: string;
+                from_utc: string;
                 /**
-                 * @description End of the month in UTC (exclusive), in `YYYY-MM-DD HH:MM:SS` format.
+                 * @description End date and time of the month in UTC, in `YYYY-MM-DD HH:MM:SS` format. The range excludes this instant.
                  * @example 2026-05-01 06:00:00
                  */
-                to_utc?: string;
+                to_utc: string;
             };
-            /** @description Validation counts by verdict, plus records withdrawn through soft deletion during the period (informational). */
-            counts?: {
+            /** @description Number of validations in the month by verdict. Playground validations are excluded; `deleted` counts withdrawn ones separately. */
+            counts: {
                 /**
-                 * @description Number of validations in the period, including those with `pending` status.
+                 * @description Number of validations in the month, with every verdict including `pending`. Excludes withdrawn and playground validations.
                  * @example 287
                  */
-                total?: number;
+                total: number;
                 /**
-                 * @description Validations with `valid` verdict in the period.
+                 * @description Number of validations with `valid` verdict in the month.
                  * @example 228
                  */
-                valid?: number;
+                valid: number;
                 /**
-                 * @description Validations with `invalid` verdict in the period.
+                 * @description Number of validations with `invalid` verdict in the month.
                  * @example 4
                  */
-                invalid?: number;
+                invalid: number;
                 /**
-                 * @description Validations with `not_found` verdict in the period.
+                 * @description Number of validations with `not_found` verdict in the month.
                  * @example 32
                  */
-                not_found?: number;
+                not_found: number;
                 /**
-                 * @description Validations with `cep_unavailable` verdict in the period.
+                 * @description Number of validations with `cep_unavailable` verdict in the month.
                  * @example 18
                  */
-                cep_unavailable?: number;
+                cep_unavailable: number;
                 /**
-                 * @description Validations whose operation was settled and later returned in the period.
+                 * @description Number of validations with `returned` verdict: the operation settled and was later returned.
                  * @example 4
                  */
-                returned?: number;
+                returned: number;
                 /**
-                 * @description Validations that ended in a technical error.
+                 * @description Number of validations with `error` verdict, ended in a technical error.
                  * @example 3
                  */
-                error?: number;
+                error: number;
                 /**
-                 * @description Validations still in progress that had not reached a terminal status at the end of the period.
+                 * @description Number of validations with `pending` verdict, still without a final verdict.
                  * @example 2
                  */
-                pending?: number;
+                pending: number;
                 /**
-                 * @description Validations withdrawn through soft deletion during the period.
+                 * @description Number of validations created in the month and withdrawn through soft deletion. They are not in `total` or the other counts.
                  * @example 6
                  */
-                deleted?: number;
+                deleted: number;
             };
-            /** @description Monetary aggregates for the period. `verified_volume` sums only validations with `valid` result. */
-            amounts?: {
+            /** @description Amounts for the month in MXN, rounded to two decimals. "Verified" is only the `valid` verdict; withdrawn and playground validations are excluded. */
+            amounts: {
                 /**
-                 * @description Summed amount in MXN of every validation in the period.
+                 * @description Summed amount in MXN of every validation in the month, with any verdict. With no recorded amount it adds zero.
                  * @example 1234567.89
                  */
-                total_volume?: number;
+                total_volume: number;
                 /**
-                 * @description Volume in MXN of validations with `valid` result.
+                 * @description Summed amount in MXN of validations with `valid` verdict.
                  * @example 980123.45
                  */
-                verified_volume?: number;
+                verified_volume: number;
                 /**
-                 * @description Difference between total and verified volume.
+                 * @description Difference between total and verified volume, never negative.
                  * @example 254444.44
                  */
-                unverified_volume?: number;
+                unverified_volume: number;
                 /**
-                 * @description Average amount per validation in MXN.
+                 * @description Average amount per validation in MXN. Only over amounts greater than zero; it is zero when there are none.
                  * @example 4302.32
                  */
-                avg_ticket?: number;
+                avg_ticket: number;
                 /**
-                 * @description Median amount per validation in MXN.
+                 * @description Median amount in MXN, only over amounts greater than zero. It is zero when there are none.
                  * @example 3100
                  */
-                median_ticket?: number;
+                median_ticket: number;
                 /**
-                 * @description Largest individual amount in the month in MXN.
+                 * @description Largest individual amount in the month in MXN, among those greater than zero. It is zero when there are none.
                  * @example 250000
                  */
-                max_ticket?: number;
+                max_ticket: number;
                 /**
-                 * @description Smallest individual amount in the month in MXN.
+                 * @description Smallest individual amount in the month in MXN, among those greater than zero. It is zero when there are none.
                  * @example 50
                  */
-                min_ticket?: number;
+                min_ticket: number;
                 /**
-                 * @description Percentage of total volume from verified validations, expressed from 0 to 100.
+                 * @description Percentage of total volume that is verified, from 0 to 100 with two decimals. It is zero when total volume is not positive.
                  * @example 79.4
                  */
-                verified_share_pct?: number;
+                verified_share_pct: number;
             };
             /**
-             * @description Success rate: percentage of validations with `valid` result out of `counts.total`, expressed from 0 to 100.
+             * @description Percentage of validations with `valid` verdict out of `counts.total`, from 0 to 100 with one decimal. It is zero with no validations.
              * @example 79.4
              */
-            success_rate?: number;
+            success_rate: number;
             /**
-             * @description Average processing time in milliseconds for the period.
+             * @description Average processing time in milliseconds, rounded. It only counts `valid`, `not_found`, `cep_unavailable`, and `invalid` verdicts with a recorded time; it is zero when there are none.
              * @example 412
              */
-            avg_processing_ms?: number;
-            /** @description Daily breakdown for days with activity, grouped by day in the account owner's timezone. Days with no validations are omitted. */
-            daily_breakdown?: {
+            avg_processing_ms: number;
+            /** @description Breakdown by day in the viewer's time zone, in chronological order. Days with no validations are omitted. */
+            daily_breakdown: {
                 /**
                  * Format: date
-                 * @description Day the row belongs to, in the account owner's timezone.
+                 * @description Day of the row in the viewer's time zone, in `YYYY-MM-DD` format.
                  * @example 2026-04-15
                  */
-                date?: string;
+                date: string;
                 /**
-                 * @description Validations made that day.
+                 * @description Number of validations that day.
                  * @example 14
                  */
-                count?: number;
+                count: number;
                 /**
-                 * @description How many of them found the receipt and match.
+                 * @description Number of validations that day with `valid` verdict.
                  * @example 11
                  */
-                valid?: number;
+                valid: number;
                 /**
-                 * @description Summed amount of transfers whose receipt was found and matches.
+                 * @description Summed amount in MXN of that day's validations with `valid` verdict.
                  * @example 42100
                  */
-                verified_volume?: number;
+                verified_volume: number;
                 /**
-                 * @description Summed amount of the rest: those that could not be verified, either because the receipt was not found or because it does not match.
+                 * @description Summed amount in MXN of the rest of that day, never negative.
                  * @example 8500
                  */
-                unverified_volume?: number;
+                unverified_volume: number;
             }[];
-            /** @description Top 5 user beneficiary accounts by verified volume in the month. */
-            top_counterparties?: {
+            /** @description Up to 5 beneficiary accounts by verified volume, highest first; at equal volume, the one with more validations first. Grouped by account and receiving bank. */
+            top_counterparties: {
                 /**
-                 * @description Beneficiary account (CLABE, card, or phone number).
+                 * @description Beneficiary account as recorded in the validation (CLABE, card, or phone number). Validations with no account do not enter the ranking.
                  * @example 012345678901234567
                  */
-                account_number?: string;
+                account_number: string;
                 /**
-                 * @description Name of the receiving bank, as recorded in the validation.
+                 * @description Name of the receiving bank as recorded in the validation; it may be empty when unresolved.
                  * @example BBVA México
                  */
-                bank_name?: string;
+                bank_name: string;
                 /**
-                 * @description Number of transfers to this account in the month.
+                 * @description Receiving bank code resolved from its name; empty when unresolved.
+                 * @example 40012
+                 */
+                bank_code: string;
+                /**
+                 * @description Number of validations in the month for this account and bank, with any verdict.
                  * @example 24
                  */
-                count?: number;
+                count: number;
                 /**
-                 * @description How many of them found the receipt and match.
+                 * @description Number of those validations with `valid` verdict.
                  * @example 22
                  */
-                valid?: number;
+                valid: number;
                 /**
-                 * @description Summed amount in MXN of the transfers that match.
+                 * @description Summed amount in MXN of validations with `valid` verdict.
                  * @example 145000
                  */
-                verified_volume?: number;
+                verified_volume: number;
             }[];
-            /** @description Top 5 receiving banks by verified volume. */
-            top_banks_receiver?: components["schemas"]["FinanceTopBank"][];
-            /** @description Top 5 sending banks by verified volume. */
-            top_banks_sender?: components["schemas"]["FinanceTopBank"][];
+            /** @description Up to 5 receiving banks by verified volume, highest first; at equal volume, the one with more validations first. With no bank code there is no ranking entry. */
+            top_banks_receiver: components["schemas"]["FinanceTopBank"][];
+            /** @description Up to 5 sending banks by verified volume, highest first; at equal volume, the one with more validations first. With no bank code there is no ranking entry. */
+            top_banks_sender: components["schemas"]["FinanceTopBank"][];
             /**
-             * @description Validation count by verdict value. Missing values imply zero.
+             * @description Number of validations by verdict: `valid`, `invalid`, `not_found`, `cep_unavailable`, `returned`, `error`, and `pending`. A missing verdict is zero; with no validations it comes as an empty array.
              * @example {
              *       "valid": 228,
              *       "not_found": 32,
@@ -7072,80 +7618,80 @@ export interface components {
              *       "error": 3
              *     }
              */
-            verdict_distribution?: {
+            verdict_distribution: {
                 [key: string]: number;
             };
-            /** @description Comparison against the previous month. Deltas are `null` when the previous month had a zero base (growth not defined). */
-            comparison_prev_month?: {
+            /** @description Comparison against the previous month, cut in the same time zone. Changes are `null` when the previous month base is zero. */
+            comparison_prev_month: {
                 /**
-                 * @description Previous month in `YYYY-MM` format.
+                 * @description Previous month, in `YYYY-MM` format.
                  * @example 2026-03
                  */
-                prev_month?: string;
+                prev_month: string;
                 /**
-                 * @description Number of validations in the previous month.
+                 * @description Number of validations in the previous month, without withdrawn or playground ones.
                  * @example 251
                  */
-                total?: number;
+                total: number;
                 /**
-                 * @description Verified volume in the previous month in MXN.
+                 * @description Summed amount in MXN of the previous month's validations with `valid` verdict.
                  * @example 880000
                  */
-                verified_volume?: number;
+                verified_volume: number;
                 /**
-                 * @description Percentage change in total count vs. the previous month. `null` when the previous month had zero validations.
+                 * @description Percentage change in total count against the previous month, with one decimal. `null` when the previous month had zero validations.
                  * @example 14.3
                  */
-                total_delta_pct?: number | null;
+                total_delta_pct: number | null;
                 /**
-                 * @description Percentage change in verified volume vs. the previous month. `null` when the previous month had zero verified volume.
+                 * @description Percentage change in verified volume against the previous month, with one decimal. `null` when the previous month had zero verified volume.
                  * @example 11.4
                  */
-                volume_delta_pct?: number | null;
+                volume_delta_pct: number | null;
             };
             /**
-             * @description Deterministic statement statement number for the month, identical to the value returned in the `X-Finance-Folio` header of the export endpoint.
+             * @description Statement statement number for the month: 12 uppercase hexadecimal characters, the same for the same account and month. It matches the `X-Finance-Folio` header of the export.
              * @example A3F12B9C0D4E
              */
-            statement_folio?: string;
+            statement_folio: string;
         };
-        /** @description JSON:API resource for the financial summary. */
+        /** @description Financial summary resource. It carries no `id`, because it is not a record: only `type` and `attributes`. */
         FinanceSummaryResource: {
             /**
-             * @description JSON:API resource type. Always `finance_summary`.
+             * @description Resource type. Always `finance_summary`.
              * @example finance_summary
              */
-            type?: string;
-            attributes?: components["schemas"]["FinanceSummaryAttributes"];
+            type: string;
+            attributes: components["schemas"]["FinanceSummaryAttributes"];
         };
-        /** @description Response from `GET /v1/finance/summary` with the requested month's indicators in `data.attributes`. */
+        /** @description Response from `GET /v1/finance/summary` with the requested month's indicators in `data.attributes`. `meta` carries `field_names_notice` for the deprecated Spanish names. */
         FinanceSummaryResponse: components["schemas"]["SuccessEnvelope"] & {
             data: components["schemas"]["FinanceSummaryResource"];
         };
-        /** @description JSON:API resource for a financial report preview. */
+        /** @description Financial report preview resource. It carries no `id`: it is not a record, only `type` and `attributes`. */
         FinancePreviewResource: {
             /**
-             * @description JSON:API resource type. Always `finance_preview`.
+             * @description Resource type. Always `finance_preview`.
              * @example finance_preview
              */
-            type?: string;
+            type: string;
             /** @description Report preview fields. */
-            attributes?: {
+            attributes: {
                 /**
-                 * @description Report type — `monthly`: Monthly statement; `counterparties`: Top counterparties; `by-bank`: Bank breakdown; `accounting`: Accounting ledger.
+                 * @description Report type — `monthly`: monthly verifications listing; `counterparties`: counterparty summary; `by-bank`: receiving bank summary; `accounting`: accounting export.
                  * @example monthly
                  * @enum {string}
                  */
-                report?: "monthly" | "counterparties" | "by-bank" | "accounting";
+                report: "monthly" | "counterparties" | "by-bank" | "accounting";
                 /**
                  * @description Report month in `YYYY-MM` format.
                  * @example 2026-04
                  */
-                month?: string;
+                month: string;
                 /**
-                 * @description CSV column names, in the same order as the values in `rows`.
+                 * @description Column names, in the same order as the values in `rows`. The date header carries the time zone in parentheses when the column uses it.
                  * @example [
-                 *       "Fecha",
+                 *       "Fecha (America/Mexico_City)",
                  *       "Folio plataforma",
                  *       "Tipo",
                  *       "Clave de rastreo",
@@ -7162,9 +7708,9 @@ export interface components {
                  *       "Tiempo (ms)"
                  *     ]
                  */
-                headers?: string[];
+                headers: string[];
                 /**
-                 * @description First 20 data rows of the report (maximum).
+                 * @description First rows of the report, at most 20, in report order. Every cell is text; a cell with no data is empty.
                  * @example [
                  *       [
                  *         "2026-04-15 10:32:00",
@@ -7185,7 +7731,7 @@ export interface components {
                  *       ]
                  *     ]
                  */
-                rows?: string[][];
+                rows: string[][];
             };
         };
         /** @description Financial report preview response with the CSV headers and up to 20 rows. */
@@ -7195,54 +7741,58 @@ export interface components {
         /** @description Attributes of an asynchronous CEP archive export. */
         CepArchiveAttributes: {
             /**
-             * @description Export state — `queued`: Waiting in the queue; `building`: The archive is being built; `ready`: The archive is ready to download; `failed`: It could not be generated (see `error_code`); `expired`: The archive expired and was deleted. The terminal states are `ready`, `failed` and `expired`: while it is `queued` or `building`, keep polling.
+             * @description Export state — `queued`: waiting in the queue; `building`: building the archive; `ready`: ready to download; `failed`: it could not be generated; `expired`: it expired and was deleted.
+             *
+             *     The query is repeated while it is `queued` or `building`. `ready` becomes `expired` when the download window passes.
              * @example ready
              * @enum {string}
              */
             status?: "queued" | "building" | "ready" | "failed" | "expired";
             /**
              * Format: date
-             * @description Start date of the range (inclusive, `YYYY-MM-DD`).
+             * @description Start date of the range, inclusive (`YYYY-MM-DD`), in the time zone of the exported account.
              * @example 2026-04-01
              */
             from?: string;
             /**
              * Format: date
-             * @description End date of the range (inclusive, `YYYY-MM-DD`).
+             * @description End date of the range, inclusive (`YYYY-MM-DD`), in the time zone of the exported account.
              * @example 2026-04-30
              */
             to?: string;
             /**
-             * @description Number of CEPs included in the archive. `null` until the export is `ready`.
+             * @description Count of CEPs included in the archive. `null` in `queued`, `building` and `failed`; it keeps its value in `expired`.
              * @example 42
              */
             item_count?: number | null;
             /**
-             * @description Size of the ZIP archive in bytes. `null` until the export is `ready`.
+             * @description Size of the ZIP archive, in bytes. `null` in `queued`, `building` and `failed`; it keeps its value in `expired`.
              * @example 1638400
              */
             size_bytes?: number | null;
             /**
-             * @description Cause of the failure when `status` is `failed` — `range_too_large`: The range exceeds the maximum CEPs per export; `no_ceps`: The range no longer has CEPs available; `storage_full`: The service has no room to store the archive; `build_failed`: Building the archive failed. `null` in any other state.
+             * @description Cause of the failure when `status` is `failed` — `range_too_large`: the range exceeds the maximum; `no_ceps`: there are no longer CEPs available; `storage_full`: there is no room to store the archive; `build_failed`: building failed.
+             *
+             *     `null` in the other states.
              * @example null
              * @enum {string|null}
              */
             error_code?: "range_too_large" | "no_ceps" | "storage_full" | "build_failed" | null;
             /**
              * Format: date-time
-             * @description Moment the export was requested, in UTC.
+             * @description Date and time the export was requested, in ISO 8601 UTC.
              * @example 2026-05-01T15:00:00Z
              */
             created_at?: string;
             /**
              * Format: date-time
-             * @description Moment it finished (`ready` or `failed`), in UTC. `null` while in progress.
+             * @description Date and time it finished (`ready` or `failed`), in ISO 8601 UTC. `null` while in progress; it is kept in `expired`.
              * @example 2026-05-01T15:00:20Z
              */
             completed_at?: string | null;
             /**
              * Format: date-time
-             * @description Moment from which the archive can no longer be downloaded, in UTC: 24 hours after `completed_at`. `null` until the export is `ready`.
+             * @description Date and time the download expires, in ISO 8601 UTC: 24 hours after `completed_at`. `null` in `queued`, `building` and `failed`; it is kept in `expired`.
              * @example 2026-05-02T15:00:20Z
              */
             expires_at?: string | null;
@@ -7256,6 +7806,7 @@ export interface components {
             type?: string;
             /**
              * Format: uuid
+             * @description Export UUID.
              * @example f47ac10b-58cc-4372-a567-0e02b2c3d479
              */
             id?: string;
@@ -7278,32 +7829,32 @@ export interface components {
         CepArchiveListResponse: components["schemas"]["SuccessEnvelope"] & {
             data: components["schemas"]["CepArchiveResource"][];
         };
-        /** @description Body of `POST /v1/finance/ceps/exports`. It is also accepted wrapped in `data.attributes`. */
+        /** @description Body of `POST /v1/finance/ceps/exports`. It is also accepted wrapped in `data.attributes`; in that case the `data.attributes` fields prevail. Undeclared fields are ignored. */
         CreateCepArchiveRequest: {
             /**
              * Format: date
-             * @description Start date (`YYYY-MM-DD`) in the time zone of the account owner (the authenticated user, or the account named in `user_id`).
+             * @description Start date of the range, `YYYY-MM-DD`, a full day in the time zone of the exported account. Required; an invalid date responds `400` with `invalid_range`.
              * @example 2026-04-01
              */
             from: string;
             /**
              * Format: date
-             * @description End date (`YYYY-MM-DD`) in the time zone of the account owner (the authenticated user, or the account named in `user_id`), full day included. Must be ≥ `from`.
+             * @description End date of the range, `YYYY-MM-DD`, the full day included in the time zone of the exported account. Required and not earlier than `from`; otherwise it responds `400` with `invalid_range`.
              * @example 2026-04-30
              */
             to: string;
             /**
              * Format: uuid
-             * @description Administrators only — UUID of the account whose CEPs are exported.
+             * @description Account whose CEPs are exported. With no value, with `null`, or with the caller's own UUID, it is the authenticated account. Another account requires the `finance.reports.create` permission at platform scope.
              * @example f47ac10b-58cc-4372-a567-0e02b2c3d479
              */
-            user_id?: string;
+            user_id?: string | null;
         };
         /** @description Response with an asynchronous CEP archive export in `data`. */
         CepArchiveResponse: components["schemas"]["SuccessEnvelope"] & {
             data: components["schemas"]["CepArchiveResource"];
         };
-        /** @description JSON:API resource containing the user's active subscription. */
+        /** @description JSON:API resource containing the account's active subscription. */
         BillingSubscriptionResource: components["schemas"]["JsonApiResourceBase"] & {
             /**
              * @description JSON:API resource type. Always `billing_subscription`.
@@ -7316,208 +7867,229 @@ export interface components {
              * @example 4218
              */
             id: string;
-            attributes: components["schemas"]["BillingSubscriptionAttributes"];
+            /** @description Data of the active subscription. */
+            attributes: components["schemas"]["BillingSubscriptionAttributes"] & {
+                /**
+                 * @description Active subscription state — `active`: Active; `trialing`: In a trial period; `past_due`: Payment overdue with access still enabled.
+                 * @enum {string}
+                 */
+                status?: "active" | "trialing" | "past_due";
+            };
         };
-        /** @description Quota summary for the active cycle. Returned at `meta.quota` by `GET /v1/billing/subscription`. */
+        /** @description Quota summary for the active cycle, at `meta.quota`. */
         BillingSubscriptionQuotaMeta: {
             /**
              * @description Unique, human-readable plan identifier. It matches `data.attributes.plan_slug`.
              * @example personal
              */
-            plan_slug?: string;
+            plan_slug: string;
             /**
              * @description Plan name shown in the interfaces.
              * @example Personal
              */
-            plan_name?: string;
+            plan_name: string;
             /**
-             * @description Plan billing model. `free`: No charge; `tiered`: Flat fee; `metered`: Charged by usage; `hybrid`: Flat fee plus usage.
+             * @description Plan billing model — `free`: No charge; `tiered`: Flat fee; `metered`: Charged by usage; `hybrid`: Flat fee plus usage.
              * @example hybrid
              * @enum {string}
              */
-            billing_model?: "free" | "tiered" | "metered" | "hybrid";
+            billing_model: "free" | "tiered" | "metered" | "hybrid";
             /**
              * @description Subscription source — `stripe`: Payment through Stripe; `admin_granted`: Admin grant; `system_default`: Plan assigned by the system.
              * @example stripe
              * @enum {string}
              */
-            source?: "stripe" | "admin_granted" | "system_default";
+            source: "stripe" | "admin_granted" | "system_default";
             /**
-             * @description `true` when the user has opted into overage billing on a `hybrid` plan. When so, `effective_limit` jumps from `included_validations` to `monthly_validation_limit`.
+             * @description `true` when overage billing is enabled. On a `hybrid` plan, the limit moves from `included_validations` to `monthly_validation_limit`.
              * @example false
              */
-            overage_enabled?: boolean;
+            overage_enabled: boolean;
             /**
-             * @description `true` when the plan is `hybrid` and overage billing is not active yet: the user can turn it on.
+             * @description `true` when the plan is `hybrid` and overage billing is not enabled. Enabling it also requires `source=stripe`.
              * @example false
              */
-            overage_available?: boolean;
+            overage_available: boolean;
             /**
-             * @description Cycle limit set by an administrator for this subscription. When present, it overrides the plan's. `null` without an override.
+             * @description Maximum number for the cycle set by an administrator. When present, it overrides the plan's. `null` without an override.
              * @example null
              */
-            monthly_limit_override?: number | null;
+            monthly_limit_override: number | null;
             /**
-             * @description Validations included in the base quota before overage charges. `null` when the plan has no base quota.
+             * @description Number of validations included before overage charges. `null` when the plan has no base quota.
              * @example 500
              */
-            included_validations?: number | null;
+            included_validations: number | null;
             /**
-             * @description Validation cap per subscription cycle. `0` allows no validations. On `hybrid` plans, it is the hard cap when `overage_enabled` is `true`; when it is `false`, `effective_limit` uses `included_validations`. On other models, it is the effective limit unless an admin override applies.
+             * @description Maximum number of validations per cycle. `0` allows no validations. On `hybrid` plans it is the cap when `overage_enabled=true`; without overage, the limit uses `included_validations`.
              * @example 10000
              */
-            monthly_validation_limit?: number;
+            monthly_validation_limit: number;
             /**
-             * @description Validations consumed in the current cycle.
+             * @description Number of validations consumed in the current cycle.
              * @example 220
              */
-            used?: number;
+            used: number;
             /**
-             * @description Effective validation limit for the current cycle. Same value as `data.attributes.effective_limit`, except with `quota_kind=trial`: then it is the trial allowance.
+             * @description Effective maximum number of validations for the current cycle. It matches `data.attributes.effective_limit`, except with `quota_kind=trial`, when it is the trial allowance.
              * @example 300
              */
-            limit?: number;
+            limit: number;
             /**
-             * @description Validations available in the current cycle (`max(0, limit - used)`).
+             * @description Number of validations available in the current cycle.
              * @example 80
              */
-            remaining?: number;
-            resets_at?: components["schemas"]["TimestampUTC"];
+            remaining: number;
+            /** @description End date and time of the quota cycle, in ISO 8601 UTC. */
+            resets_at: components["schemas"]["TimestampUTC"];
             /**
-             * @description Where this quota comes from: `cycle` (the usual subscription cycle) or `trial` (an unclaimed account's initial trial allowance). Additive — a client that ignores it keeps working the same way.
+             * @description Quota source — `cycle`: Subscription cycle; `trial`: Initial trial allowance.
              * @example cycle
              * @enum {string}
              */
-            quota_kind?: "cycle" | "trial";
+            quota_kind: "cycle" | "trial";
             /**
-             * @description `true` when this quota replenishes at the next cycle. `false` for `quota_kind=trial`: `resets_at` is the technical period's end, not a promise of more units.
+             * @description `true` when the quota replenishes at the next cycle. `false` when `quota_kind=trial`.
              * @example true
              */
-            renews?: boolean;
+            renews: boolean;
         };
-        /** @description Active subscription and quota summary returned by `GET /v1/billing/subscription`. */
+        /** @description Active subscription and quota summary for the account. */
         BillingSubscriptionResponse: components["schemas"]["SuccessEnvelope"] & {
             data: components["schemas"]["BillingSubscriptionResource"];
             /** @description Effective plan, current-cycle quota, and request metadata. */
             meta?: {
                 /**
                  * @description Unique, human-readable plan identifier. It matches `data.attributes.plan_slug`.
-                 * @example pro
+                 * @example personal
                  */
-                effective_plan_slug?: string;
+                effective_plan_slug: string;
                 /**
-                 * @description `true` because, if there is no active subscription, the server assigns the default plan before responding.
+                 * @description `true` always: if there is no active subscription, the default plan is assigned before responding.
                  * @example true
                  */
-                has_subscription?: boolean;
-                quota?: components["schemas"]["BillingSubscriptionQuotaMeta"];
+                has_subscription: boolean;
+                quota: components["schemas"]["BillingSubscriptionQuotaMeta"];
                 /** @description Voluntary pause window of the paid subscription. Only present when a pause is scheduled or in effect; while the pause is in effect, `data` is the free plan and this block names the paused plan and its automatic resume. */
                 pause?: {
                     /**
-                     * @description `pause_scheduled` when the pause has not taken effect yet; `paused` when it is already in effect.
+                     * @description Pause state — `pause_scheduled`: Not yet in effect; `paused`: Already in effect.
                      * @example paused
                      * @enum {string}
                      */
-                    status?: "pause_scheduled" | "paused";
+                    status: "pause_scheduled" | "paused";
                     /**
                      * Format: date-time
-                     * @description Pause start in UTC.
+                     * @description Pause start date and time, in ISO 8601 UTC. `null` when it was not recorded.
                      * @example 2027-01-20T12:00:00Z
                      */
-                    pause_starts_at?: string | null;
+                    pause_starts_at: string | null;
                     /**
                      * Format: date-time
-                     * @description Automatic resume in UTC.
+                     * @description Automatic resume date and time, in ISO 8601 UTC. `null` when none is scheduled.
                      * @example 2027-03-20T12:00:00Z
                      */
-                    pause_resume_at?: string | null;
+                    pause_resume_at: string | null;
                     /**
-                     * @description Plan of the paused subscription.
+                     * @description Unique, human-readable identifier of the paused plan.
                      * @example negocio
                      */
-                    plan_slug?: string;
+                    plan_slug: string;
                     /**
                      * @description Visible name of the paused plan.
                      * @example Negocio
                      */
-                    plan_name?: string;
+                    plan_name: string;
                     /**
                      * @description Stripe identifier of the paused subscription (`sub_...`).
                      * @example sub_1OaBcDeFgHiJk2
                      */
-                    stripe_subscription_id?: string;
+                    stripe_subscription_id: string;
                     /**
                      * Format: date-time
-                     * @description Period end of the paused subscription, in UTC.
+                     * @description Period end date and time of the paused subscription, in ISO 8601 UTC.
                      * @example 2027-01-20T12:00:00Z
                      */
-                    current_period_end?: string | null;
+                    current_period_end: string;
                 };
-                /** @description Checkout Session verification (R-U1). Only present when the request carries `?session_id=`. `verified` is `true` only when the attempt belongs to this account and is `completed` via webhook, and the active subscription is from Stripe, current, and on the same plan as the attempt. */
+                /** @description Checkout Session verification. Only present when the request carries `session_id`. `verified=true` only when the attempt belongs to this account, is `completed`, and the active subscription is from Stripe, current, and on the same plan. */
                 checkout_session?: {
                     /**
                      * @description The verified session, as received in the request.
                      * @example cs_test_a1B2c3D4e5F6g7H8i9J0kL
                      */
-                    session_id?: string;
+                    session_id: string;
                     /**
-                     * @description Payment attempt state: `completed` (payment confirmed by webhook), `open` (not yet confirmed), `expired` (session expired unpaid), `unknown` (the session is not this account's or does not exist), `invalid` (not a Checkout Session format).
+                     * @description Payment attempt state — `completed`: Payment confirmed; `open`: Not confirmed; `expired`: Session expired; `unknown`: Session not found for the account; `invalid`: Invalid format.
                      * @example completed
                      * @enum {string}
                      */
-                    status?: "completed" | "open" | "expired" | "unknown" | "invalid";
+                    status: "completed" | "open" | "expired" | "unknown" | "invalid";
                     /**
-                     * @description Plan of the payment attempt (`null` when the attempt did not store one; verification then only requires source and state).
+                     * @description Plan identifier of the payment attempt. `null` when the attempt did not store one; verification then only requires source and state.
                      * @example personal
                      */
-                    plan_slug?: string | null;
+                    plan_slug: string | null;
                     /**
-                     * @description `true` only when the active subscription already reflects THIS purchase.
+                     * @description `true` when the active subscription already reflects this purchase.
                      * @example true
                      */
-                    verified?: boolean;
+                    verified: boolean;
                 };
             };
         };
         /**
-         * @description Attributes of the validation carried by the `validation.*` events. It is a deliberate selection of what
-         *     `GET /v1/validations/{id}` returns: what is needed to decide what to do without fetching the validation, with no
-         *     personal data and no retry policy.
+         * @description Validation attributes carried by the seven `validation.*` events. The
+         *     six required fields always travel; the rest only when they apply.
          *
-         *     Optional fields only appear when the validation has them. `retry_state` travels only in the three
-         *     `validation.retry.*` events and `payment_status` only in `validation.returned`.
+         *     `retry_state` travels only in the `validation.retry.*` events and
+         *     `payment_status` only in `validation.returned`.
          */
         WebhookValidationEventAttributes: {
             /**
-             * @description Validation mode: `direct` (fields entered by hand) or `ocr` (reading of the receipt image).
+             * @description Validation mode — `direct`: manual entry or import; `ocr`: reading of the receipt image or PDF.
              * @example direct
              * @enum {string}
              */
             validation_type: "direct" | "ocr";
             /**
-             * @description Validation state at the time of the event — `queued`: Queued; `processing`: In progress; `valid`: Valid; `not_found`: Not found; `cep_unavailable`: CEP unavailable; `invalid`: Invalid; `returned`: Returned; `failed`: Failed; `error`: Error. The values are those of `status` in `GET /v1/validations/{id}`.
+             * @description Validation state when the event is emitted. `valid`: CEP found and
+             *     matching; `not_found`: payment not found; `cep_unavailable`:
+             *     transaction recognized, CEP unavailable.
+             *
+             *     `invalid`: unrecognized response or non-matching CEP; `returned`:
+             *     settled and later returned; `failed`: stopped because of the data
+             *     sent; `error`: stopped because of a service failure.
              * @example valid
              * @enum {string}
              */
-            status: "queued" | "processing" | "valid" | "not_found" | "cep_unavailable" | "invalid" | "returned" | "failed" | "error";
+            status: "valid" | "not_found" | "cep_unavailable" | "invalid" | "returned" | "failed" | "error";
             /**
-             * @description Verdict reported by Banxico (`valid`, `not_found`, `cep_unavailable`, `invalid`, `returned` or `error`), or `pending` while there is none.
+             * @description Verdict reported by Banxico. `pending`: no verdict; `valid`: found and matching; `not_found`: not found;
+             *     `cep_unavailable`: identified without a CEP; `invalid`: unrecognized response or non-matching CEP.
+             *
+             *     `returned`: settled and returned; `error`: lookup failed.
              * @example valid
+             * @enum {string}
              */
-            banxico_status: string | null;
+            banxico_status: "pending" | "valid" | "not_found" | "cep_unavailable" | "invalid" | "returned" | "error";
             /**
-             * @description Milliseconds spent processing the validation.
+             * @description Number of milliseconds spent processing the validation or the last retry. `null` when it has not been measured yet.
              * @example 1320
              */
             processing_time_ms: number | null;
+            /**
+             * @description Date and time the validation was created, in ISO 8601 UTC.
+             * @example 2025-03-15T14:22:10Z
+             */
             created_at: components["schemas"]["TimestampUTC"];
-            /** @description Completion date of the validation; `null` while it has not finished. */
+            /** @description Date and time the validation or the last retry finished, in ISO 8601 UTC. `null` while it has not finished. */
             completed_at: components["schemas"]["TimestampUTC"] | null;
             /**
-             * @description OCR reading score, from 0 to 1. Only on `ocr` validations. The reading itself estimates it and Banxico does not confirm it, so it is not meant to decide whether to release a payment.
+             * @description OCR reading score, from 0 to 1. It only appears on `ocr` validations with a recorded score. Banxico does not confirm it, so it is not enough to decide whether to release a payment.
              * @example 0.94
              */
-            ocr_confidence?: number | null;
+            ocr_confidence?: number;
             /** @description Stable code of why the validation was not confirmed, the same one `GET /v1/validations/{id}` returns. It only appears when the validation has one. */
             error_code?: components["schemas"]["ValidationErrorCode"];
             /**
@@ -7525,14 +8097,14 @@ export interface components {
              * @example Banxico no respondió tras tres intentos.
              */
             error_message?: string;
-            /** @description Normalization warnings present. They can explain an unexpected `not_found` result. It only appears when the validation has any. If a warning mentions an account, it shows only its last 4 digits. */
-            normalization_warnings?: string[] | null;
+            /** @description Warnings generated during processing, without duplicates. It only appears when there is at least one. An account mentioned is shown with only its last 4 digits. */
+            normalization_warnings?: string[];
             /**
-             * @description Reference of your own sent when the validation was created, returned as sent. It only appears when the request included it.
+             * @description Reference sent when the validation was created, without surrounding whitespace. It only appears when the request included it. It must not contain personal data.
              * @example orden-4812
              */
             client_ref?: string;
-            /** @description Which of the `candidate_accounts` sent won. It only appears when the request carried that list and an account matched; the full account does not travel in the event. */
+            /** @description Account from `candidate_accounts` that won. It only appears when the request carried that list and an account matched; the full account does not travel in the event. */
             candidate_match?: {
                 /**
                  * @description Position, from 0, of the winning account in the list sent.
@@ -7546,11 +8118,17 @@ export interface components {
                 account_last4: string;
             };
             /**
-             * @description `true` when the account used for the Banxico query is one of the client's own accounts (the one sent, one of the candidates or one of its beneficiaries). With `false`, compare `banxico_confirmed.beneficiaryAccount` with your account before releasing the order.
+             * @description `true` when the account chosen for the Banxico query was sent in
+             *     the request, was among the candidates, or belongs to an active
+             *     beneficiary. On `direct` validations it is always `true`.
+             *
+             *     With `false`, the comparison before releasing an order uses
+             *     `banxico_confirmed.beneficiaryAccount`. It is only missing on
+             *     `ocr` validations with no resolved account.
              * @example true
              */
             account_cross_checked?: boolean;
-            /** @description Earlier validation of the same transfer (same account and same tracking key) that had already confirmed it. Use it to avoid releasing two orders for one payment. Without a duplicate, it is not sent. */
+            /** @description Earlier `valid` or `returned` validation from the same organization with the same tracking key. It helps avoid releasing two orders for one payment, but does not confirm that the amount or the account match. It only appears when one exists. */
             duplicate_of?: {
                 /**
                  * Format: uuid
@@ -7558,103 +8136,134 @@ export interface components {
                  * @example 3fa85f64-5717-4562-b3fc-2c963f66afa6
                  */
                 id: string;
-                created_at: components["schemas"]["TimestampUTC"];
+                /**
+                 * @description Date and time the earlier validation was created, in ISO 8601 UTC. `null` when it was not recorded.
+                 * @example 2026-10-01T15:04:05Z
+                 */
+                created_at: components["schemas"]["TimestampUTC"] | null;
             };
-            /** @description State of the automatic retry cycle. It only travels in `validation.retry.scheduled`, `validation.retry.resolved` and `validation.retry.exhausted`; it does not include the configured policy. */
+            /** @description Earlier validation that this one corrects, when it was sent with `source_validation_id`. Without a correction, it is not sent. */
+            corrected_from?: {
+                /**
+                 * Format: uuid
+                 * @description Identifier of the original validation.
+                 * @example 3fa85f64-5717-4562-b3fc-2c963f66afa6
+                 */
+                id: string;
+                /** @description Date and time the original validation was created, in ISO 8601 UTC. `null` when the original no longer exists. */
+                created_at: components["schemas"]["TimestampUTC"] | null;
+            };
+            /** @description State of the automatic retry cycle. It travels in `validation.retry.scheduled`, `validation.retry.resolved`, and `validation.retry.exhausted`, without the configured policy. */
             retry_state?: {
                 /**
-                 * @description `true` when the validation has retries configured.
+                 * @description `true` when the retry cycle is active. In these events it is always `true`.
                  * @example true
                  */
-                enabled?: boolean;
+                enabled: boolean;
                 /**
-                 * @description Retries completed so far.
+                 * @description Number of completed retries in the current cycle. It is `0` in `validation.retry.scheduled`.
                  * @example 2
                  */
-                attempts_completed?: number;
-                /** @description Date of the next retry; `null` when none is scheduled. */
-                next_attempt_at?: components["schemas"]["TimestampUTC"] | null;
-                /** @description Date when a retry produced `valid`; `null` until that happens. */
-                resolved_at?: components["schemas"]["TimestampUTC"] | null;
-                /** @description Date when the attempts ran out; `null` until that happens. */
-                exhausted_at?: components["schemas"]["TimestampUTC"] | null;
-                /** @description Date the cycle was cancelled; `null` until that happens. */
-                cancelled_at?: components["schemas"]["TimestampUTC"] | null;
+                attempts_completed: number;
+                /** @description Date and time of the next retry, in ISO 8601 UTC. It only has a value in `validation.retry.scheduled`; in the other events it is `null`. */
+                next_attempt_at: components["schemas"]["TimestampUTC"] | null;
+                /** @description Date and time the cycle was resolved, in ISO 8601 UTC. It only has a value in `validation.retry.resolved`, with outcome `valid`, `invalid`, or `returned`; in the other events it is `null`. */
+                resolved_at: components["schemas"]["TimestampUTC"] | null;
+                /** @description Date and time the cycle ran out, in ISO 8601 UTC. It only has a value in `validation.retry.exhausted`; in the other events it is `null`. */
+                exhausted_at: components["schemas"]["TimestampUTC"] | null;
+                /** @description Date and time the cycle was cancelled, in ISO 8601 UTC. `null` when the cycle was not cancelled. */
+                cancelled_at: components["schemas"]["TimestampUTC"] | null;
                 /**
-                 * @description Cycle state: `pending`, `resolved`, `exhausted` or `cancelled`; `null` when there is no cycle.
+                 * @description Cycle state — `pending`: retry scheduled; `resolved`: resolved; `exhausted`: exhausted; `cancelled`: cancelled. In these events it is `pending`, `resolved`, or `exhausted`, depending on the event.
                  * @example pending
-                 * @enum {string|null}
+                 * @enum {string}
                  */
-                terminal_state?: "pending" | "resolved" | "exhausted" | "cancelled" | null;
+                terminal_state: "pending" | "resolved" | "exhausted" | "cancelled";
             };
             /**
-             * @description What Banxico determined was actually paid, not what the image showed. It only appears when the CEP is
-             *     confirmed: with `banxico_status` `valid`, or `returned` if the receipt was downloaded before the reversal.
-             *     It carries no names or tax IDs, and the beneficiary account is masked to its last 4 digits.
+             * @description Operation data confirmed by Banxico in the CEP, with no names or
+             *     tax IDs and with the beneficiary account masked. It only appears
+             *     with `banxico_status` `valid`, or `returned` with a downloaded
+             *     CEP.
              *
-             *     Compare `amount` and `beneficiaryAccount` with your order before releasing merchandise or service.
+             *     The comparison before releasing an order uses `amount` and
+             *     `beneficiaryAccount`.
              */
             banxico_confirmed?: {
                 /**
                  * @description Transfer amount, in pesos.
                  * @example 1000.5
                  */
-                amount?: number | null;
+                amount: number | null;
                 /**
-                 * @description Operation date, as Banxico reports it.
-                 * @example 21-07-2026
+                 * @description Operation date assigned by Banxico, in `YYYY-MM-DD` format.
+                 * @example 2026-07-21
                  */
-                operationDate?: string | null;
+                operationDate: string | null;
                 /**
-                 * @description Operation time, as Banxico reports it.
+                 * @description Operation time reported in the CEP, in `HH:MM:SS` format and Mexico central time, not UTC.
                  * @example 13:45:02
                  */
-                processingTime?: string | null;
+                processingTime: string | null;
                 /**
                  * @description Tracking key of the transfer.
                  * @example MBAN01002607211345ABCDEF
                  */
-                trackingKey?: string | null;
+                trackingKey: string | null;
                 /**
-                 * @description Sending bank.
-                 * @example BBVA
+                 * @description Sending bank, as identified by the CEP.
+                 * @example BBVA MEXICO
                  */
-                senderBank?: string | null;
+                senderBank: string | null;
                 /**
-                 * @description Receiving bank.
+                 * @description Receiving bank, as identified by the CEP.
                  * @example AZTECA
                  */
-                receiverBank?: string | null;
+                receiverBank: string | null;
                 /**
-                 * @description Beneficiary account, masked to its last 4 digits.
+                 * @description Masked beneficiary account: `••••` and its last 4 digits. `null` when the CEP carries no account digits.
                  * @example ••••5678
                  */
-                beneficiaryAccount?: string | null;
+                beneficiaryAccount: string | null;
             };
-            /** @description Payment status that gave the return away. It only travels in `validation.returned`. */
+            /** @description Payment status reported by Banxico that confirmed the return. It travels in `validation.returned`. */
             payment_status?: {
                 /**
-                 * @description Official payment status according to Banxico. In this event it can only be `devuelto` or `en_proceso_devolucion`.
+                 * @description Official payment status according to Banxico — `devuelto`: transfer returned; `en_proceso_devolucion`: return in progress.
                  * @example devuelto
                  * @enum {string}
                  */
-                code?: "devuelto" | "en_proceso_devolucion";
+                code: "devuelto" | "en_proceso_devolucion";
                 /**
-                 * @description Human-readable text of the status.
+                 * @description Status text as Banxico reports it, in Spanish.
                  * @example Devuelto
                  */
-                label?: string;
+                label: string;
                 /**
-                 * @description `false` in this event: the transfer no longer counts as settled.
+                 * @description `true` when the transfer counts as settled. In `validation.returned` it is always `false`.
                  * @example false
                  */
-                settled?: boolean;
+                settled: boolean;
                 /**
-                 * @description `true` in this event: the transfer was returned or is being returned.
+                 * @description `true` when the transfer was returned or is being returned. In `validation.returned` it is always `true`.
                  * @example true
                  */
-                reversed?: boolean;
-                checked_at?: components["schemas"]["TimestampUTC"];
+                reversed: boolean;
+                /**
+                 * @description Date and time the payment status was checked, in ISO 8601 UTC.
+                 * @example 2026-10-02T09:30:00Z
+                 */
+                checked_at: components["schemas"]["TimestampUTC"];
+                /**
+                 * @description Reception date and time reported by Banxico, in `DD/MM/YYYY HH:MM:SS` format and local time. It only appears when Banxico reports it.
+                 * @example 21/07/2026 13:45:02
+                 */
+                received_at?: string;
+                /**
+                 * @description Processing date and time reported by Banxico, in `DD/MM/YYYY HH:MM:SS` format and local time. It only appears when Banxico reports it.
+                 * @example 21/07/2026 13:45:03
+                 */
+                processed_at?: string;
             };
         };
         /** @description Links of the validation; `cep_xml` and `cep_pdf` appear according to the verdict and the stored CEP. */
@@ -7665,7 +8274,7 @@ export interface components {
              */
             self: string;
             /**
-             * @description Path of the CEP in XML. It appears with a `valid` verdict, and with `returned` only if the CEP was stored.
+             * @description Path of the CEP in XML. It appears with a `valid` or `returned` verdict, only if the CEP was stored.
              * @example /v1/validations/3fa85f64-5717-4562-b3fc-2c963f66afa6/cep?format=xml
              */
             cep_xml?: string;
@@ -8169,6 +8778,56 @@ export interface components {
             };
         };
         /**
+         * @description `maintenance`: This part of the service is under maintenance and the
+         *     operation is unavailable until it ends. The `detail` is always in
+         *     English; the same text in Spanish is in `meta.detail_es`.
+         *
+         *     With it come `meta.component` or `meta.surface`, depending on the
+         *     cut, and `meta.ends_at` with the planned end or `null`. The
+         *     `Retry-After` header indicates the seconds to wait before retrying.
+         * @example {
+         *       "errors": [
+         *         {
+         *           "detail": "This part of the service is under scheduled maintenance. Please try again later."
+         *         }
+         *       ]
+         *     }
+         */
+        Maintenance: {
+            headers: {
+                /** @description Seconds to wait before retrying, between 60 and 3600 depending on the planned end; 300 when there is no planned end. */
+                "Retry-After"?: number;
+                [name: string]: unknown;
+            };
+            content: {
+                /**
+                 * @example {
+                 *       "errors": [
+                 *         {
+                 *           "status": "503",
+                 *           "code": "maintenance",
+                 *           "detail": "This part of the service is under scheduled maintenance. Please try again later."
+                 *         }
+                 *       ],
+                 *       "meta": {
+                 *         "version": "1.274.4",
+                 *         "api_version": "v1",
+                 *         "request_id": "a7b8c9d0e1f2a3b4c5d6e7f8",
+                 *         "datetime": {
+                 *           "timezone": "UTC",
+                 *           "format": "ISO 8601"
+                 *         },
+                 *         "detail_es": "Esta parte del servicio está en mantenimiento programado. Vuelve a intentarlo más tarde.",
+                 *         "component": null,
+                 *         "ends_at": null,
+                 *         "surface": "api"
+                 *       }
+                 *     }
+                 */
+                "application/json": components["schemas"]["ErrorResponse"];
+            };
+        };
+        /**
          * @description The request body exceeds the maximum size for the route (`body_too_large`). The `detail` names that maximum, which varies by route family.
          * @example {
          *       "errors": [
@@ -8248,56 +8907,6 @@ export interface components {
             };
         };
         /**
-         * @description `maintenance`: This part of the service is under maintenance and the
-         *     operation is unavailable until it ends. The `detail` is always in
-         *     English; the same text in Spanish is in `meta.detail_es`.
-         *
-         *     With it come `meta.component` or `meta.surface`, depending on the
-         *     cut, and `meta.ends_at` with the planned end or `null`. The
-         *     `Retry-After` header indicates the seconds to wait before retrying.
-         * @example {
-         *       "errors": [
-         *         {
-         *           "detail": "This part of the service is under scheduled maintenance. Please try again later."
-         *         }
-         *       ]
-         *     }
-         */
-        Maintenance: {
-            headers: {
-                /** @description Seconds to wait before retrying, between 60 and 3600 depending on the planned end; 300 when there is no planned end. */
-                "Retry-After"?: number;
-                [name: string]: unknown;
-            };
-            content: {
-                /**
-                 * @example {
-                 *       "errors": [
-                 *         {
-                 *           "status": "503",
-                 *           "code": "maintenance",
-                 *           "detail": "This part of the service is under scheduled maintenance. Please try again later."
-                 *         }
-                 *       ],
-                 *       "meta": {
-                 *         "version": "1.274.4",
-                 *         "api_version": "v1",
-                 *         "request_id": "a7b8c9d0e1f2a3b4c5d6e7f8",
-                 *         "datetime": {
-                 *           "timezone": "UTC",
-                 *           "format": "ISO 8601"
-                 *         },
-                 *         "detail_es": "Esta parte del servicio está en mantenimiento programado. Vuelve a intentarlo más tarde.",
-                 *         "component": null,
-                 *         "ends_at": null,
-                 *         "surface": "api"
-                 *       }
-                 *     }
-                 */
-                "application/json": components["schemas"]["ErrorResponse"];
-            };
-        };
-        /**
          * @description A request with the same `Idempotency-Key` is still being processed for the same organization and endpoint. The `Retry-After` header and `meta.retry_after` indicate the number of seconds to wait before retrying with the same key.
          * @example {
          *       "errors": [
@@ -8340,6 +8949,84 @@ export interface components {
                 "application/json": components["schemas"]["RetryAfterError"];
             };
         };
+        /** @description Validation enqueued. Poll `GET /v1/validations/{id}` until one of the terminal statuses (`valid`, `not_found`, `cep_unavailable`, `invalid`, `returned`, `failed`, `error`). `meta.next_poll_after_seconds` hints the recommended first-poll interval. Without `?async=1`, this response arrives when the Banxico query takes longer than 45 seconds, with `meta.async_reason` set to `sync_deadline`. */
+        ValidationQueuedAccepted: {
+            headers: {
+                /** @description Initial weak ETag, in the `W/"{etag_version}-{status}"` format: `W/"0-queued"` with `?async=1`, and the real version on handoff for taking over 45 seconds. */
+                ETag?: string;
+                /** @description Path of the queued validation: `/v1/validations/{data.id}`. */
+                Location?: string;
+                /** @description Only present when the request included the `Idempotency-Key` header. `false` marks a fresh response; `true` marks a response reused from the idempotency cache, which remains valid for 24 hours per account, endpoint, and key. */
+                "Idempotent-Replayed"?: "true" | "false";
+                /** @description Date when this operation was marked as deprecated (2026-11-11, RFC 8594). Spanish field names stop being accepted on 2027-03-01 (see the `Sunset` header). */
+                Deprecation?: string;
+                /** @description Date when Spanish field names stop being accepted (2027-03-01). */
+                Sunset?: string;
+                /** @description Migration guide to English field names. */
+                Link?: string;
+                /** @description Maximum monthly number of validations in the plan. Emitted when quota is enabled. */
+                "X-Quota-Limit"?: number;
+                /** @description Number of validations consumed in the current cycle. */
+                "X-Quota-Used"?: number;
+                /** @description Number of validations remaining in the current cycle. */
+                "X-Quota-Remaining"?: number;
+                /** @description Number of validations included in the plan for the current cycle. With overage enabled it is lower than `X-Quota-Limit`; without overage, equal. Also in `meta.quota`. */
+                "X-Quota-Included"?: number;
+                /** @description Date and time the current cycle ends, in ISO 8601 UTC, when the quota renews. */
+                "X-Quota-Reset"?: string;
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["ValidationQueued"];
+            };
+        };
+        /** @description The `etag_version`, `status`, and `beneficiary_saved` have not changed since the signature sent in `If-None-Match`, which can be an equivalent signature of the current `ETag`. The response has no body. */
+        ValidationNotModified: {
+            headers: {
+                /** @description Current `ETag` of the validation. */
+                ETag?: string;
+                [name: string]: unknown;
+            };
+            content?: never;
+        };
+        /**
+         * @description The validation was purged and this resource no longer exists (`validation_purged`).
+         * @example {
+         *       "errors": [
+         *         {
+         *           "detail": "This validation was permanently deleted."
+         *         }
+         *       ]
+         *     }
+         */
+        ValidationPurged: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                /**
+                 * @example {
+                 *       "errors": [
+                 *         {
+                 *           "status": "410",
+                 *           "code": "validation_purged",
+                 *           "detail": "Esta validación se borró de forma definitiva."
+                 *         }
+                 *       ],
+                 *       "meta": {
+                 *         "version": "1.422.0",
+                 *         "api_version": "v1",
+                 *         "request_id": "1a2b3c4d5e6ff6e5d4c3b2a1",
+                 *         "datetime": {
+                 *           "timezone": "UTC",
+                 *           "format": "ISO 8601"
+                 *         }
+                 *       }
+                 *     }
+                 */
+                "application/json": components["schemas"]["ErrorResponse"];
+            };
+        };
         /**
          * @description The resource does not exist or is not visible to the credential asking for it (`not_found`).
          * @example {
@@ -8380,76 +9067,26 @@ export interface components {
                 "application/json": components["schemas"]["ErrorResponse"];
             };
         };
-        /** @description Validation enqueued. Poll `GET /v1/validations/{id}` until one of the terminal statuses (`valid`, `not_found`, `cep_unavailable`, `invalid`, `returned`, `failed`, `error`). `meta.next_poll_after_seconds` hints the recommended first-poll interval. Without `?async=1`, this response arrives when the Banxico query takes longer than 45 seconds, with `meta.async_reason` set to `sync_deadline`. */
-        ValidationQueuedAccepted: {
-            headers: {
-                /** @description Initial weak ETag (format `W/"{etag_version}-{status}"`). The version increments on every state transition; send it in `If-None-Match` during polling so the server can answer 304 when nothing changed. */
-                ETag?: string;
-                /** @description Absolute path (host-relative) of the queued validation. Equivalent to `/v1/validations/{data.id}`. */
-                Location?: string;
-                /** @description Only present when the request included the `Idempotency-Key` header. `false` marks a fresh response; `true` marks a response reused from the idempotency cache, which remains valid for 24 hours per account, endpoint, and key. */
-                "Idempotent-Replayed"?: "true" | "false";
-                /** @description Date when this operation was marked as deprecated (November 11, 2026, RFC 8594). Spanish field names stop being accepted on March 1, 2027 (see the `Sunset` header). */
-                Deprecation?: string;
-                /** @description Date when Spanish field names stop being accepted (March 1, 2027). */
-                Sunset?: string;
-                /** @description Migration guide to English field names. */
-                Link?: string;
-                /** @description Monthly validation cap of the account plan. Emitted when quota is enabled. */
-                "X-Quota-Limit"?: number;
-                /** @description Validations consumed in the current cycle. */
-                "X-Quota-Used"?: number;
-                /** @description Validations remaining in the current cycle. */
-                "X-Quota-Remaining"?: number;
-                /** @description Validations included in the plan for the current cycle. With overage enabled it is lower than `X-Quota-Limit` (the cap); without overage, equal. Also in the body, under `meta.quota`. */
-                "X-Quota-Included"?: number;
-                /** @description End of the current cycle in ISO 8601 UTC, when the quota renews. */
-                "X-Quota-Reset"?: string;
-                [name: string]: unknown;
-            };
-            content: {
-                "application/json": components["schemas"]["ValidationQueued"];
-            };
-        };
-        /** @description The `etag_version`, `status`, and `beneficiary_saved` have not changed since the `If-None-Match` sent. The response has no body. */
-        ValidationNotModified: {
-            headers: {
-                /** @description Current ETag of the row (same as the `If-None-Match` received). */
-                ETag?: string;
-                [name: string]: unknown;
-            };
-            content?: never;
-        };
         /**
-         * @description The validation was purged and this resource no longer exists (`validation_purged`).
-         * @example {
-         *       "errors": [
-         *         {
-         *           "detail": "This validation was permanently deleted."
-         *         }
-         *       ]
-         *     }
+         * @description `maintenance`: This part of the service is under maintenance and the
+         *     operation is unavailable until it ends. The `detail` is always in
+         *     English; the same text in Spanish is in `meta.detail_es`.
+         *
+         *     With it come `meta.component` or `meta.surface`, depending on the
+         *     cut, and `meta.ends_at` with the planned end or `null`. The
+         *     `Retry-After` header indicates the seconds to wait before retrying.
+         *
+         *     `oauth_unavailable`: The service cannot verify access tokens at the
+         *     moment. The failure is on the server, not in the token: retry in a few
+         *     minutes with the same one, without requesting another.
          */
-        ValidationPurged: {
+        MaintenanceOrOAuthUnavailable: {
             headers: {
+                /** @description Seconds to wait before retrying, between 60 and 3600 depending on the planned end; 300 when there is no planned end. Only with `maintenance`. */
+                "Retry-After"?: number;
                 [name: string]: unknown;
             };
             content: {
-                /**
-                 * @example {
-                 *       "errors": [
-                 *         {
-                 *           "status": "410",
-                 *           "code": "validation_purged",
-                 *           "detail": "Esta validación se borró de forma definitiva."
-                 *         }
-                 *       ],
-                 *       "meta": {
-                 *         "version": "1.61.0",
-                 *         "request_id": "1a2b3c4d5e6ff6e5d4c3b2a1"
-                 *       }
-                 *     }
-                 */
                 "application/json": components["schemas"]["ErrorResponse"];
             };
         };
@@ -8500,10 +9137,6 @@ export interface components {
          *     `403` (`view_as_route_not_allowed`).
          */
         ViewAsHeader: string;
-        /** @description When `1`/`true`/`yes`, the validation is queued and the server responds 202 immediately with a `validation_id`; the client polls `GET /v1/validations/{id}` until the terminal state. Without the flag or with `0`, the response is synchronous and returns the final result in the same POST. */
-        AsyncQueryParam: "0" | "1" | "true" | "false" | "yes";
-        /** @description Validation UUID. */
-        ValidationId: string;
         /**
          * @description **ETag** received in a previous response, sent as is, with the quotes and with the weak `W/` prefix
          *     when it carries one.
@@ -8512,6 +9145,13 @@ export interface components {
          *     data is not sent again.
          */
         IfNoneMatchHeader: string;
+        /** @description With `1`, `true`, or `yes`, in any letter case, the validation is processed in the background and the immediate response is `202`. Absent, empty, `0`, `false`, or any other value: synchronous response with the verdict, unless handed to the queue for taking over 45 seconds. As a list (`async[]=`) it responds `422` with `invalid_filter`. */
+        AsyncQueryParam: string;
+        /**
+         * @description UUID v4 identifier of the validation.
+         * @example 3fa85f64-5717-4562-b3fc-2c963f66afa6
+         */
+        ValidationId: string;
         /** @description Classic signature: `sha256=` plus the hexadecimal HMAC-SHA256 of the exact body, with the endpoint secret. It carries no timestamp; comparison must be constant-time. */
         WebhookSignatureHeader: string;
         /** @description Signature with the attempt time: `t=<unix_seconds>,v1=<hex>`, where `t` is the attempt time in Unix seconds and `v1` is the HMAC-SHA256 of `<t>.<body>` (the time, a dot and the body) with the endpoint secret. Each retry carries its own `t`; the recommended tolerance is 5 minutes against `t`. */
@@ -8582,13 +9222,38 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
+            /**
+             * @description No permission (`permission_denied`) or authentication method not
+             *     allowed (`auth_method_denied`).
+             *
+             *     With a view-as pass: without permission, `view_as_forbidden`; with a
+             *     key or token, `view_as_session_only`.
+             */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             429: components["responses"]["RateLimited"];
+            /** @description Server failure: the request can be retried. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            503: components["responses"]["Maintenance"];
         };
     };
     validateDirect: {
         parameters: {
             query?: {
-                /** @description When `1`/`true`/`yes`, the validation is queued and the server responds 202 immediately with a `validation_id`; the client polls `GET /v1/validations/{id}` until the terminal state. Without the flag or with `0`, the response is synchronous and returns the final result in the same POST. */
+                /** @description With `1`, `true`, or `yes`, in any letter case, the validation is processed in the background and the immediate response is `202`. Absent, empty, `0`, `false`, or any other value: synchronous response with the verdict, unless handed to the queue for taking over 45 seconds. As a list (`async[]=`) it responds `422` with `invalid_filter`. */
                 async?: components["parameters"]["AsyncQueryParam"];
             };
             header?: {
@@ -8628,7 +9293,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Final validation verdict. The `status` field can be `valid`, `not_found`, `cep_unavailable`, `returned`, or `error`. When the response carries `links.cep_pdf` and `links.cep_xml`, the CEP certificate is available through `GET /v1/validations/{id}/cep`. */
+            /** @description Final validation verdict. The `status` field can be `valid`, `not_found`, `cep_unavailable`, `returned`, or `invalid`. A Banxico failure responds `502` or `503`, not `200`. When the response carries `links.cep_pdf` and `links.cep_xml`, the CEP certificate is available through `GET /v1/validations/{id}/cep`. */
             200: {
                 headers: {
                     /** @description Only present when the request included the `Idempotency-Key` header. `false` marks a fresh response; `true` marks a response reused from the idempotency cache, which remains valid for 24 hours per account, endpoint, and key. */
@@ -8639,15 +9304,15 @@ export interface operations {
                     Sunset?: string;
                     /** @description Migration guide to English field names. */
                     Link?: string;
-                    /** @description Monthly validation cap of the account plan. Emitted when quota is enabled. */
+                    /** @description Maximum monthly number of validations in the plan. Emitted when quota is enabled. */
                     "X-Quota-Limit"?: number;
-                    /** @description Validations consumed in the current cycle. */
+                    /** @description Number of validations consumed in the current cycle. */
                     "X-Quota-Used"?: number;
-                    /** @description Validations remaining in the current cycle. */
+                    /** @description Number of validations remaining in the current cycle. */
                     "X-Quota-Remaining"?: number;
-                    /** @description Validations included in the plan for the current cycle. With overage enabled it is lower than `X-Quota-Limit` (the cap); without overage, equal. Also in the body, under `meta.quota`. */
+                    /** @description Number of validations included in the plan for the current cycle. With overage enabled it is lower than `X-Quota-Limit`; without overage, equal. Also in `meta.quota`. */
                     "X-Quota-Included"?: number;
-                    /** @description End of the current cycle in ISO 8601 UTC, when the quota renews. */
+                    /** @description Date and time the current cycle ends, in ISO 8601 UTC, when the quota renews. */
                     "X-Quota-Reset"?: string;
                     [name: string]: unknown;
                 };
@@ -8661,7 +9326,7 @@ export interface operations {
                 };
             };
             202: components["responses"]["ValidationQueuedAccepted"];
-            /** @description The `Idempotency-Key` header value does not meet the allowed format (alphanumeric + `_` + `-`, 1–255 characters). */
+            /** @description Empty body (`body_empty`), invalid JSON (`invalid_json`), or an `Idempotency-Key` with an invalid format (`invalid_idempotency_key`). */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -8671,9 +9336,49 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            /**
+             * @description The validation in `source_validation_id` does not exist, was withdrawn from the history, or is foreign to the active organization (`not_found`). Nothing is created and no quota is consumed.
+             * @example {
+             *       "errors": [
+             *         {
+             *           "detail": "We could not find what you requested."
+             *         }
+             *       ]
+             *     }
+             */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "errors": [
+                     *         {
+                     *           "status": "404",
+                     *           "code": "not_found",
+                     *           "detail": "No encontramos lo que pediste."
+                     *         }
+                     *       ],
+                     *       "meta": {
+                     *         "version": "1.423.10",
+                     *         "api_version": "v1",
+                     *         "request_id": "f587401d1c18f587401d1c18",
+                     *         "datetime": {
+                     *           "timezone": "UTC",
+                     *           "format": "ISO 8601"
+                     *         }
+                     *       }
+                     *     }
+                     */
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             409: components["responses"]["IdempotencyKeyInProgress"];
             413: components["responses"]["PayloadTooLarge"];
-            /** @description The request data is invalid. It responds with an HTTP status `422` (with `code` in the body). Codes for this operation: `account_and_candidates_mutually_exclusive`, `candidate_accounts_invalid`, `alias_conflict`; the rest are in {% concept slug="errors-taxonomy" %}the error taxonomy{% /concept %}. No `preflight_failed` rejection consumes quota. A format `422` does not spend quota, but it does count toward the per-minute request limit. `async` sent as a list (`async[]=`) responds `invalid_filter`. */
+            415: components["responses"]["UnsupportedMediaType"];
+            /** @description Invalid data. No quota is consumed, except when no candidate account matches. Field errors travel after a summary: `validation_error`, `preflight_failed`, or the rejection's own code, such as `alias_conflict`, `candidate_accounts_invalid`, or `intra_bank_no_cep`. Other codes of this operation: `idempotency_key_reused`, `invalid_source_validation_id`, `correction_source_not_eligible`, and `invalid_recipient_is_bank`; `async` as a list (`async[]=`) responds `invalid_filter`. */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -8682,14 +9387,14 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Rate limit exceeded (`rate_limit_exceeded`: wait a few seconds) or plan quota used up (`quota_exceeded`: wait for the next period or change plans). When the account is still on the unclaimed guest plan, the response carries `plan_unclaimed: true` and `plan_slug` in `meta`. */
+            /** @description Rate limit exceeded (`rate_limit_exceeded`) or plan quota used up (`quota_exceeded`). On the unclaimed guest plan, `meta` carries `plan_unclaimed: true` and `plan_slug`. */
             429: {
                 headers: {
                     /** @description Seconds to wait before retrying. Matches the endpoint's rate-limit window (typically 60s for list endpoints, 1-5s for in-flight idempotent operations). */
                     "Retry-After"?: number;
-                    /** @description Configured request cap for this bucket. It is emitted on every 429 and, on the authenticated API, also on successful responses, where it is the per-key cap of the account plan. */
+                    /** @description Configured request cap for this bucket. It is emitted on every 429 and, on the authenticated API, also on successful responses, where it is the per-account cap of the plan, or the credential cap when it is the narrower one. */
                     "X-RateLimit-Limit"?: number;
-                    /** @description Requests remaining in the current window. Always 0 at the moment of the 429; on a successful response of the authenticated API it is what is left of the per-key cap. */
+                    /** @description Requests remaining in the current window. Always 0 at the moment of the 429; on a successful response of the authenticated API it is what is left of the cap reported in `X-RateLimit-Limit`. */
                     "X-RateLimit-Remaining"?: number;
                     /** @description Absolute Unix epoch (seconds) when the window resets. Emitted on every 429, alongside Retry-After, and on successful responses of the authenticated API. */
                     "X-RateLimit-Reset"?: number;
@@ -8717,37 +9422,21 @@ export interface operations {
                     };
                 };
             };
-            /**
-             * @description Banxico was unavailable (`banxico_rate_limit_exhausted`) or the asynchronous validation could not be started (`dispatch_failed`). The request can be repeated after a few minutes.
-             * @example {
-             *       "errors": [
-             *         {
-             *           "detail": "We could not start the request."
-             *         }
-             *       ]
-             *     }
-             */
+            /** @description Connection failure with Banxico, or the CEP could not be downloaded or read (`banxico_error`). It carries `meta.validation_id`. */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Scheduled maintenance (`maintenance`), Banxico limiting requests (`banxico_rate_limit_exhausted`, `banxico_rate_limit`), Banxico asking for a verification (`banxico_captcha_active`), Banxico responding with an error (`banxico_error`), or an asynchronous validation that could not be started (`dispatch_failed`). Banxico failures carry `meta.validation_id`. */
             503: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    /**
-                     * @example {
-                     *       "errors": [
-                     *         {
-                     *           "status": "503",
-                     *           "code": "dispatch_failed",
-                     *           "detail": "No pudimos iniciar la solicitud."
-                     *         }
-                     *       ],
-                     *       "meta": {
-                     *         "version": "1.193.0",
-                     *         "api_version": "v1",
-                     *         "request_id": "a6dc3a238cb8"
-                     *       }
-                     *     }
-                     */
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
@@ -8756,7 +9445,7 @@ export interface operations {
     validateOcr: {
         parameters: {
             query?: {
-                /** @description When `1`/`true`/`yes`, the validation is queued and the server responds 202 immediately with a `validation_id`; the client polls `GET /v1/validations/{id}` until the terminal state. Without the flag or with `0`, the response is synchronous and returns the final result in the same POST. */
+                /** @description With `1`, `true`, or `yes`, in any letter case, the validation is processed in the background and the immediate response is `202`. Absent, empty, `0`, `false`, or any other value: synchronous response with the verdict, unless handed to the queue for taking over 45 seconds. As a list (`async[]=`) it responds `422` with `invalid_filter`. */
                 async?: components["parameters"]["AsyncQueryParam"];
             };
             header?: {
@@ -8807,15 +9496,15 @@ export interface operations {
                     Sunset?: string;
                     /** @description Migration guide to English field names. */
                     Link?: string;
-                    /** @description Monthly validation cap of the account plan. Emitted when quota is enabled. */
+                    /** @description Maximum monthly number of validations in the plan. Emitted when quota is enabled. */
                     "X-Quota-Limit"?: number;
-                    /** @description Validations consumed in the current cycle. */
+                    /** @description Number of validations consumed in the current cycle. */
                     "X-Quota-Used"?: number;
-                    /** @description Validations remaining in the current cycle. */
+                    /** @description Number of validations remaining in the current cycle. */
                     "X-Quota-Remaining"?: number;
-                    /** @description Validations included in the plan for the current cycle. With overage enabled it is lower than `X-Quota-Limit` (the cap); without overage, equal. Also in the body, under `meta.quota`. */
+                    /** @description Number of validations included in the plan for the current cycle. With overage enabled it is lower than `X-Quota-Limit`; without overage, equal. Also in `meta.quota`. */
                     "X-Quota-Included"?: number;
-                    /** @description End of the current cycle in ISO 8601 UTC, when the quota renews. */
+                    /** @description Date and time the current cycle ends, in ISO 8601 UTC, when the quota renews. */
                     "X-Quota-Reset"?: string;
                     [name: string]: unknown;
                 };
@@ -8829,7 +9518,7 @@ export interface operations {
                 };
             };
             202: components["responses"]["ValidationQueuedAccepted"];
-            /** @description The `Idempotency-Key` header value does not meet the allowed format (alphanumeric + `_` + `-`, 1–255 characters). */
+            /** @description Empty body (`body_empty`), invalid JSON (`invalid_json`), or an `Idempotency-Key` with an invalid format (`invalid_idempotency_key`). */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -8839,9 +9528,11 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
             409: components["responses"]["IdempotencyKeyInProgress"];
             413: components["responses"]["PayloadTooLarge"];
-            /** @description The image or request data is invalid. It responds with an HTTP status `422` (with `code` in the body). Codes for this operation: `account_and_candidates_mutually_exclusive`, `candidate_accounts_invalid`, `alias_conflict`, `invalid_retain_image`; the rest are in {% concept slug="errors-taxonomy" %}the error taxonomy{% /concept %}. `async` sent as a list (`async[]=`) responds `invalid_filter`. */
+            415: components["responses"]["UnsupportedMediaType"];
+            /** @description Invalid data or a rejected receipt, with no quota consumed on file and download rejections. Field errors travel after the `validation_error` or `preflight_failed` summary; codes of this operation include `alias_conflict`, `image_url_unreachable`, and `idempotency_key_reused`; `async` as a list (`async[]=`) responds `invalid_filter`. */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -8850,14 +9541,14 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Rate limit exceeded (`rate_limit_exceeded`: wait a few seconds) or plan quota used up (`quota_exceeded`: wait for the next period or change plans). When the account is still on the unclaimed guest plan, the response carries `plan_unclaimed: true` and `plan_slug` in `meta`. */
+            /** @description Rate limit exceeded (`rate_limit_exceeded`) or plan quota used up (`quota_exceeded`). On the unclaimed guest plan, `meta` carries `plan_unclaimed: true` and `plan_slug`. */
             429: {
                 headers: {
                     /** @description Seconds to wait before retrying. Matches the endpoint's rate-limit window (typically 60s for list endpoints, 1-5s for in-flight idempotent operations). */
                     "Retry-After"?: number;
-                    /** @description Configured request cap for this bucket. It is emitted on every 429 and, on the authenticated API, also on successful responses, where it is the per-key cap of the account plan. */
+                    /** @description Configured request cap for this bucket. It is emitted on every 429 and, on the authenticated API, also on successful responses, where it is the per-account cap of the plan, or the credential cap when it is the narrower one. */
                     "X-RateLimit-Limit"?: number;
-                    /** @description Requests remaining in the current window. Always 0 at the moment of the 429; on a successful response of the authenticated API it is what is left of the per-key cap. */
+                    /** @description Requests remaining in the current window. Always 0 at the moment of the 429; on a successful response of the authenticated API it is what is left of the cap reported in `X-RateLimit-Limit`. */
                     "X-RateLimit-Remaining"?: number;
                     /** @description Absolute Unix epoch (seconds) when the window resets. Emitted on every 429, alongside Retry-After, and on successful responses of the authenticated API. */
                     "X-RateLimit-Reset"?: number;
@@ -8885,7 +9576,16 @@ export interface operations {
                     };
                 };
             };
-            /** @description OCR is unavailable, with no provider configured or temporarily paused (`ocr_not_configured`), the Banxico request could not be completed (`banxico_rate_limit_exhausted`), or the asynchronous validation could not be started (`dispatch_failed`). */
+            /** @description Failure querying Banxico (`banxico_error`) or processing the receipt with OCR (`ocr_error`). It carries `meta.validation_id`. */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Scheduled maintenance (`maintenance`), OCR unavailable (`ocr_not_configured`), Banxico limiting requests (`banxico_rate_limit_exhausted`, `banxico_rate_limit`), Banxico asking for a verification (`banxico_captcha_active`), Banxico responding with an error (`banxico_error`), or an asynchronous validation that could not be started (`dispatch_failed`). Banxico failures carry `meta.validation_id`. */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -8900,82 +9600,97 @@ export interface operations {
         parameters: {
             query?: {
                 /**
-                 * @description Requested page; values below `1` are adjusted to `1`.
+                 * @description Requested page, from `1` by default. A value below `1` or non-numeric is adjusted to `1`; the applied maximum is `100000`.
                  * @example 1
                  */
                 page?: number;
                 /**
-                 * @description Items per page; adjusted to the `1` to `50` range.
+                 * @description Number of items per page, `10` by default. Adjusted to the `1` to `50` range; a non-numeric value becomes `1`.
                  * @example 10
                  */
                 per_page?: number;
                 /**
-                 * @description Lifecycle state. Accepts one value or a comma-separated list: `queued`, `processing`, `valid`, `not_found`, `cep_unavailable`, `invalid`, `returned`, `failed`, or `error`. Unsupported values are ignored.
+                 * @description Filter — Lifecycle state: `queued`, `processing`, `valid`,
+                 *     `not_found`, `cep_unavailable`, `invalid`, `returned`, `failed`, or
+                 *     `error`, one or several comma-separated.
+                 *
+                 *     Unsupported values are ignored; as a list (`status[]=`) it responds
+                 *     `422` with `invalid_filter`.
                  * @example valid
                  */
                 status?: string;
                 /**
-                 * @description Mode: `direct` for manual validation or `ocr` for image-based validation.
+                 * @description Filter — Mode: `direct` for manual validation or `ocr` for validation from an image. Any other value is ignored; as a list (`type[]=`) it responds `422` with `invalid_filter`.
                  * @example direct
                  */
                 type?: "direct" | "ocr";
                 /**
-                 * @description Start date (`YYYY-MM-DD`) in the authenticated user's time zone, applied to the validation creation date. Sending it as a list (`from[]=`) returns HTTP status `422` with `invalid_filter`.
+                 * @description Filter — Start date (`YYYY-MM-DD`) in the profile time zone, applied to creation. A nonexistent or unparseable date does not filter; as a list (`from[]=`) it responds `422` with `invalid_filter`.
                  * @example 2025-01-01
                  */
                 from?: string;
                 /**
-                 * @description End date (`YYYY-MM-DD`) in the authenticated user's time zone, full day included, applied to the validation creation date. Sending it as a list (`to[]=`) returns HTTP status `422` with `invalid_filter`.
+                 * @description Filter — End date (`YYYY-MM-DD`) in the profile time zone, full day included, applied to creation. A nonexistent or unparseable date does not filter; as a list (`to[]=`) it responds `422` with `invalid_filter`.
                  * @example 2025-03-31
                  */
                 to?: string;
                 /**
-                 * @description Filter — Case-insensitive text search over the submitted, normalized, and Banxico response data. `%` and `_` are treated as literal characters, and the 100-character limit is counted per character, not per byte. When the text, once spaces and hyphens are removed, is made up only of digits, that separator-free form is also matched against the beneficiary account.
+                 * @description Filter — Case-insensitive text searched in the submitted,
+                 *     normalized, and Banxico data. `%` and `_` are literal; the text is
+                 *     cut to 100 characters. If removing spaces and hyphens leaves only
+                 *     digits, that form is also searched.
+                 *
+                 *     As a list it responds `422` with `invalid_filter`.
                  * @example scotiabank
                  */
                 search?: string;
                 /**
-                 * @description Exact match with the `client_ref` sent when validating. It distinguishes case, accents, and inner spaces. An empty value, or one that does not meet the `client_ref` rules, returns an HTTP status `422` (with `invalid_filter` in the body).
+                 * @description Filter — Exact match with the `client_ref` sent when validating; case, accents, and inner spaces matter. An empty, invalid, or list value responds `422` with `invalid_filter`.
                  * @example orden-4812
                  */
                 client_ref?: string;
                 /**
-                 * @description Keeps only playground validations. The only accepted value is `1`; any other value returns HTTP status `422`.
+                 * @description Filter — Only `1` is accepted, keeping only playground validations; without the parameter they are excluded. Any other value, or a list, responds `422` with `invalid_filter`.
                  * @example 1
                  */
                 playground?: "1";
                 /**
-                 * @description Scope for withdrawn records: omitted includes active and withdrawn records; `0` keeps active records only and `1`, withdrawn records only.
+                 * @description Filter — Scope for withdrawn records: omitted, empty, or unrecognized includes active and withdrawn; `1`, `true`, or `yes` keeps only withdrawn; `0`, `false`, or `no`, only active.
                  * @example 0
                  */
-                with_deleted?: "0" | "1";
+                with_deleted?: string;
                 /**
-                 * @description Identifier of the import job that generated the validations. Sending it as a list (`batch_id[]=`) returns HTTP status `422` with `invalid_filter` instead of being ignored.
+                 * @description Filter — Identifier of the import job that generated the validations. Only a positive integer filters; `0` or a non-numeric value is ignored. As a list (`batch_id[]=`) it responds `422` with `invalid_filter`.
                  * @example 42
                  */
                 batch_id?: number;
                 /**
-                 * @description SPEI code of the sending or receiving bank in the original request. Values outside 1 to 5 digits are ignored; sending it as a list (`bank[]=`) returns HTTP status `422` with `invalid_filter`.
+                 * @description Filter — Exact SPEI code of the sending or receiving bank in the original request, 1 to 5 digits. Any other value is ignored; as a list (`bank[]=`) it responds `422` with `invalid_filter`.
                  * @example 012
                  */
                 bank?: string;
                 /**
-                 * @description Comma-separated SPEI codes (up to 50); returns the validations whose sending or receiving bank is any of them. If an element does not have 1 to 5 digits, the response is HTTP status `422` with `invalid_filter`. Combines with `bank`: if you send both, both must hold.
+                 * @description Filter — Comma-separated SPEI codes, up to 50 unique ones; a
+                 *     validation matches when its sending or receiving bank is any of
+                 *     them. A malformed element, none valid, or over 50 responds `422`
+                 *     with `invalid_filter`.
+                 *
+                 *     With `bank`, both must hold.
                  * @example 40012,40014,40072
                  */
                 banks?: string;
                 /**
-                 * @description Filter — Inclusive minimum amount, as a number. The server also tolerates sending it as text with a thousands separator or a currency symbol ("1,000.50", "$500") and normalizes it with its algorithm, but the contract is a number. A value that isn't recognized as a number returns HTTP status `422` with `invalid_filter`. Applied independently of `amount_max`.
+                 * @description Filter — Inclusive minimum amount, over the normalized or requested amount. Text with a thousands separator or currency is tolerated; an unrecognized value responds `422` with `invalid_filter`. Independent of `amount_max`.
                  * @example 1000.5
                  */
                 amount_min?: number;
                 /**
-                 * @description Inclusive maximum amount, as a number. Same formatting-tolerance and error rules as `amount_min`. Applied independently of `amount_min`.
+                 * @description Filter — Inclusive maximum amount, over the normalized or requested amount. Text with a thousands separator or currency is tolerated; an unrecognized value responds `422` with `invalid_filter`. Independent of `amount_min`.
                  * @example 50000
                  */
                 amount_max?: number;
                 /**
-                 * @description Retry cycle state: `pending`, `resolved`, `exhausted`, or `cancelled`. Any other value returns HTTP status `422` with `invalid_filter`.
+                 * @description Filter — Retry cycle state: `pending`, `resolved`, `exhausted`, or `cancelled`. Empty does not filter; any other value responds `422` with `invalid_filter`.
                  * @example pending
                  */
                 retry_state?: "pending" | "resolved" | "exhausted" | "cancelled";
@@ -8999,24 +9714,46 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SuccessEnvelope"] & {
-                        data?: components["schemas"]["PublicValidationListItem"][];
-                        meta?: {
-                            pagination?: {
-                                /** @example 1 */
-                                page?: number;
-                                /** @example 10 */
-                                per_page?: number;
-                                /** @example 47 */
-                                total?: number;
-                                /** @example 5 */
-                                total_pages?: number;
+                        data: components["schemas"]["PublicValidationListItem"][];
+                        meta: {
+                            /** @description Pagination applied to the list. */
+                            pagination: {
+                                /**
+                                 * @description Returned page, from `1`.
+                                 * @example 1
+                                 */
+                                page: number;
+                                /**
+                                 * @description Number of items per page applied.
+                                 * @example 10
+                                 */
+                                per_page: number;
+                                /**
+                                 * @description Number of validations matching the filters.
+                                 * @example 47
+                                 */
+                                total: number;
+                                /**
+                                 * @description Number of pages at that size; `0` when there are no records.
+                                 * @example 5
+                                 */
+                                total_pages: number;
                             };
                         };
                     };
                 };
             };
             401: components["responses"]["Unauthorized"];
-            /** @description A filter could not be applied (code `invalid_filter`): unsupported value in `retry_state`, `playground`, or `amount_min`/`amount_max` with an unrecognized format; or the wrong type in `status`, `type`, `playground`, `from`, `to`, `search`, `bank`, or `batch_id` (for example, sent as a list `from[]=`). */
+            403: components["responses"]["Forbidden"];
+            /**
+             * @description A filter could not be applied (`invalid_filter`): unsupported
+             *     value in `retry_state` or `playground`, invalid `client_ref`,
+             *     unrecognized amount, or malformed `banks`.
+             *
+             *     Also a text filter sent as a list: `status`, `type`,
+             *     `playground`, `from`, `to`, `search`, `bank`, `banks`,
+             *     `batch_id`, or `client_ref`.
+             */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -9026,78 +9763,89 @@ export interface operations {
                 };
             };
             429: components["responses"]["RateLimited"];
+            503: components["responses"]["Maintenance"];
         };
     };
     validationStats: {
         parameters: {
             query?: {
                 /**
-                 * @description Mode: `direct` for manual validation; `ocr` for image-based validation.
+                 * @description Filter — Mode: `direct` for manual validation or `ocr` for validation from an image. Any other value is ignored; as a list (`type[]=`) it responds `422` with `invalid_filter`.
                  * @example direct
                  */
                 type?: "direct" | "ocr";
                 /**
-                 * @description Start date (`YYYY-MM-DD`) in the authenticated user's time zone, applied to the validation creation date.
+                 * @description Filter — Start date (`YYYY-MM-DD`) in the profile time zone, applied to creation. A nonexistent or unparseable date does not filter; as a list (`from[]=`) it responds `422` with `invalid_filter`.
                  * @example 2025-01-01
                  */
                 from?: string;
                 /**
-                 * @description End date (`YYYY-MM-DD`) in the authenticated user's time zone, full day included, applied to the validation creation date.
+                 * @description Filter — End date (`YYYY-MM-DD`) in the profile time zone, full day included, applied to creation. A nonexistent or unparseable date does not filter; as a list (`to[]=`) it responds `422` with `invalid_filter`.
                  * @example 2025-03-31
                  */
                 to?: string;
                 /**
-                 * @description Case-insensitive text search over the submitted, normalized, and Banxico response data. `%` and `_` are treated as literal characters.
+                 * @description Filter — Case-insensitive text searched in the submitted,
+                 *     normalized, and Banxico data. `%` and `_` are literal; the text is
+                 *     cut to 100 characters. If removing spaces and hyphens leaves only
+                 *     digits, that form is also searched.
+                 *
+                 *     As a list it responds `422` with `invalid_filter`.
                  * @example MXBA
                  */
                 search?: string;
                 /**
-                 * @description Exact match with the `client_ref` sent when validating. It distinguishes case, accents, and inner spaces. An empty value, or one that does not meet the `client_ref` rules, returns an HTTP status `422` (with `invalid_filter` in the body).
+                 * @description Filter — Exact match with the `client_ref` sent when validating; case, accents, and inner spaces matter. An empty, invalid, or list value responds `422` with `invalid_filter`.
                  * @example orden-4812
                  */
                 client_ref?: string;
                 /**
-                 * @description Keeps only playground validations. The only accepted value is `1`; any other value returns HTTP status `422`.
+                 * @description Filter — Only `1` is accepted, keeping only playground validations; without the parameter they are excluded. Any other value, or a list, responds `422` with `invalid_filter`.
                  * @example 1
                  */
                 playground?: "1";
                 /**
-                 * @description Scope for withdrawn records: omitted includes active and withdrawn records; `0` keeps active records only and `1`, withdrawn records only.
+                 * @description Filter — Scope for withdrawn records in the counters: omitted, empty, or unrecognized includes active and withdrawn; `1`, `true`, or `yes` keeps only withdrawn; `0`, `false`, or `no`, only active. The `deleted` counter ignores it and always counts withdrawn ones.
                  * @example 0
                  */
-                with_deleted?: "0" | "1";
+                with_deleted?: string;
                 /**
-                 * @description Identifier of the import job that generated the validations.
+                 * @description Filter — Identifier of the import job that generated the validations. Only a positive integer filters; `0` or a non-numeric value is ignored. As a list (`batch_id[]=`) it responds `422` with `invalid_filter`.
                  * @example 42
                  */
                 batch_id?: number;
                 /**
-                 * @description SPEI code of the sending or receiving bank in the original request. Values outside 1 to 5 digits are ignored.
+                 * @description Filter — Exact SPEI code of the sending or receiving bank in the original request, 1 to 5 digits. Any other value is ignored; as a list (`bank[]=`) it responds `422` with `invalid_filter`.
                  * @example 012
                  */
                 bank?: string;
                 /**
-                 * @description Comma-separated SPEI codes (up to 50); returns the validations whose sending or receiving bank is any of them. If an element does not have 1 to 5 digits, the response is HTTP status `422` with `invalid_filter`. Combines with `bank`: if you send both, both must hold.
+                 * @description Filter — Comma-separated SPEI codes, up to 50 unique ones; a
+                 *     validation matches when its sending or receiving bank is any of
+                 *     them. A malformed element, none valid, or over 50 responds `422`
+                 *     with `invalid_filter`.
+                 *
+                 *     With `bank`, both must hold.
                  * @example 40012,40014,40072
                  */
                 banks?: string;
                 /**
-                 * @description Inclusive minimum amount for the counted validations.
+                 * @description Filter — Inclusive minimum amount, over the normalized or requested amount. Text with a thousands separator or currency is tolerated; an unrecognized value responds `422` with `invalid_filter`. Independent of `amount_max`.
                  * @example 1000.5
                  */
                 amount_min?: number;
                 /**
-                 * @description Inclusive maximum amount for the counted validations.
+                 * @description Filter — Inclusive maximum amount, over the normalized or requested amount. Text with a thousands separator or currency is tolerated; an unrecognized value responds `422` with `invalid_filter`. Independent of `amount_min`.
                  * @example 50000
                  */
                 amount_max?: number;
                 /**
-                 * @description Accepted for parity with `GET /v1/validations`, but it does not change any counter.
+                 * @description Filter — Accepted for parity with `GET /v1/validations`, but it does not change any counter. As a list (`status[]=`) it responds `422` with `invalid_filter`.
                  * @example valid
                  */
                 status?: string;
                 /**
-                 * @description Retry cycle state: `pending`, `resolved`, `exhausted`, or `cancelled`. Any other value returns HTTP status `422` with `invalid_filter`.
+                 * @description Filter — Retry cycle state: `pending`, `resolved`, `exhausted`, or `cancelled`. Empty does not filter; any other value responds `422` with `invalid_filter`.
                  * @example pending
                  */
                 retry_state?: "pending" | "resolved" | "exhausted" | "cancelled";
@@ -9108,7 +9856,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Aggregated validation statistics for the account. */
+            /** @description Aggregate counters for the active organization, with no `id`. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -9120,7 +9868,8 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
-            /** @description A filter carries a value outside its allowed list. The code is `invalid_filter` and the `detail` names the parameter. Also when a text parameter arrives as a list (for example `status[]=`). */
+            403: components["responses"]["Forbidden"];
+            /** @description A filter could not be applied (`invalid_filter`): unsupported value in `retry_state` or `playground`, invalid `client_ref`, unrecognized amount, malformed `banks`, or a text filter sent as a list, for example `status[]=`. */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -9130,88 +9879,104 @@ export interface operations {
                 };
             };
             429: components["responses"]["RateLimited"];
+            503: components["responses"]["Maintenance"];
         };
     };
     exportValidations: {
         parameters: {
             query?: {
                 /**
-                 * @description File format: `csv` (default) or `xlsx`.
+                 * @description File format: only the literal `xlsx` produces XLSX; `csv`, omission, and any other value produce CSV. As a list (`format[]=`) it responds `422` with `invalid_filter`.
                  * @example csv
                  */
-                format?: "csv" | "xlsx";
+                format?: string;
                 /**
-                 * @description Lifecycle state. Accepts one value or a comma-separated list: `queued`, `processing`, `valid`, `not_found`, `cep_unavailable`, `invalid`, `returned`, `failed`, or `error`. Unsupported values are ignored.
+                 * @description Filter — Lifecycle state: `queued`, `processing`, `valid`,
+                 *     `not_found`, `cep_unavailable`, `invalid`, `returned`, `failed`, or
+                 *     `error`, one or several comma-separated.
+                 *
+                 *     Unsupported values are ignored; as a list (`status[]=`) it responds
+                 *     `422` with `invalid_filter`.
                  * @example valid
                  */
                 status?: string;
                 /**
-                 * @description Mode: `direct` for manual validation; `ocr` for image-based validation.
+                 * @description Filter — Mode: `direct` for manual validation or `ocr` for validation from an image. Any other value is ignored; as a list (`type[]=`) it responds `422` with `invalid_filter`.
                  * @example direct
                  */
                 type?: "direct" | "ocr";
                 /**
-                 * @description Start date (`YYYY-MM-DD`) in the authenticated user's time zone, applied to the validation creation date.
+                 * @description Filter — Start date (`YYYY-MM-DD`) in the profile time zone, applied to creation. A nonexistent or unparseable date does not filter; as a list (`from[]=`) it responds `422` with `invalid_filter`.
                  * @example 2025-01-01
                  */
                 from?: string;
                 /**
-                 * @description End date (`YYYY-MM-DD`) in the authenticated user's time zone, full day included, applied to the validation creation date.
+                 * @description Filter — End date (`YYYY-MM-DD`) in the profile time zone, full day included, applied to creation. A nonexistent or unparseable date does not filter; as a list (`to[]=`) it responds `422` with `invalid_filter`.
                  * @example 2025-03-31
                  */
                 to?: string;
                 /**
-                 * @description Case-insensitive text search over the submitted, normalized, and Banxico response data. `%` and `_` are treated as literal characters.
+                 * @description Filter — Case-insensitive text searched in the submitted,
+                 *     normalized, and Banxico data. `%` and `_` are literal; the text is
+                 *     cut to 100 characters. If removing spaces and hyphens leaves only
+                 *     digits, that form is also searched.
+                 *
+                 *     As a list it responds `422` with `invalid_filter`.
                  * @example MXBA20250315001234
                  */
                 search?: string;
                 /**
-                 * @description Exact match with the `client_ref` sent when validating. It distinguishes case, accents, and inner spaces. An empty value, or one that does not meet the `client_ref` rules, returns an HTTP status `422` (with `invalid_filter` in the body).
+                 * @description Filter — Exact match with the `client_ref` sent when validating; case, accents, and inner spaces matter. An empty, invalid, or list value responds `422` with `invalid_filter`.
                  * @example orden-4812
                  */
                 client_ref?: string;
                 /**
-                 * @description Keeps only playground validations. The only accepted value is `1`; any other value returns HTTP status `422`.
+                 * @description Filter — Only `1` is accepted, keeping only playground validations; without the parameter they are excluded. Any other value, or a list, responds `422` with `invalid_filter`.
                  * @example 1
                  */
                 playground?: "1";
                 /**
-                 * @description Scope for withdrawn records: omitted includes active and withdrawn records; `0` keeps active records only and `1`, withdrawn records only.
+                 * @description Filter — Scope for withdrawn records: omitted, empty, or unrecognized includes active and withdrawn; `1`, `true`, or `yes` keeps only withdrawn; `0`, `false`, or `no`, only active.
                  * @example 0
                  */
-                with_deleted?: "0" | "1";
+                with_deleted?: string;
                 /**
-                 * @description Identifier of the import job that generated the validations.
+                 * @description Filter — Identifier of the import job that generated the validations. Only a positive integer filters; `0` or a non-numeric value is ignored. As a list (`batch_id[]=`) it responds `422` with `invalid_filter`.
                  * @example 42
                  */
                 batch_id?: number;
                 /**
-                 * @description Retry cycle state: `pending`, `resolved`, `exhausted`, or `cancelled`. Any other value returns HTTP status `422` with `invalid_filter`.
+                 * @description Filter — Retry cycle state: `pending`, `resolved`, `exhausted`, or `cancelled`. Empty does not filter; any other value responds `422` with `invalid_filter`.
                  * @example pending
                  */
                 retry_state?: "pending" | "resolved" | "exhausted" | "cancelled";
                 /**
-                 * @description SPEI code of the sending or receiving bank in the original request. Values outside 1 to 5 digits are ignored.
+                 * @description Filter — Exact SPEI code of the sending or receiving bank in the original request, 1 to 5 digits. Any other value is ignored; as a list (`bank[]=`) it responds `422` with `invalid_filter`.
                  * @example 012
                  */
                 bank?: string;
                 /**
-                 * @description Comma-separated SPEI codes (up to 50); returns the validations whose sending or receiving bank is any of them. If an element does not have 1 to 5 digits, the response is HTTP status `422` with `invalid_filter`. Combines with `bank`: if you send both, both must hold.
+                 * @description Filter — Comma-separated SPEI codes, up to 50 unique ones; a
+                 *     validation matches when its sending or receiving bank is any of
+                 *     them. A malformed element, none valid, or over 50 responds `422`
+                 *     with `invalid_filter`.
+                 *
+                 *     With `bank`, both must hold.
                  * @example 40012,40014,40072
                  */
                 banks?: string;
                 /**
-                 * @description Inclusive minimum amount. Applied independently of `amount_max`.
+                 * @description Filter — Inclusive minimum amount, over the normalized or requested amount. Text with a thousands separator or currency is tolerated; an unrecognized value responds `422` with `invalid_filter`. Independent of `amount_max`.
                  * @example 1000.5
                  */
                 amount_min?: number;
                 /**
-                 * @description Inclusive maximum amount. Applied independently of `amount_min`.
+                 * @description Filter — Inclusive maximum amount, over the normalized or requested amount. Text with a thousands separator or currency is tolerated; an unrecognized value responds `422` with `invalid_filter`. Independent of `amount_min`.
                  * @example 50000
                  */
                 amount_max?: number;
                 /**
-                 * @description Requested row maximum. It only lowers the `100000`-row general limit; out-of-range values keep the general limit.
+                 * @description Requested maximum number of rows. It only lowers the `100000`-row general limit; a non-numeric, zero, negative, or larger value keeps the general limit.
                  * @example 500
                  */
                 limit?: number;
@@ -9222,11 +9987,17 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description CSV or XLSX file, based on `format`. The filename is `<slug>_validaciones_<YYYY-MM-DD>.<ext>`, where `<slug>` identifies the deployment. */
+            /** @description CSV or XLSX file, based on `format`, most recent validation first. The filename is `<slug>_validaciones_<YYYY-MM-DD>.<ext>`. */
             200: {
                 headers: {
-                    /** @description Download header with the canonical filename. */
+                    /** @description Attachment download with the filename. */
                     "Content-Disposition"?: string;
+                    /** @description Prevents caching the file. */
+                    "Cache-Control"?: string;
+                    /** @description Prevents caching the file in legacy clients. */
+                    Pragma?: string;
+                    /** @description Marks the file as expired for caches. */
+                    Expires?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -9235,7 +10006,8 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
-            /** @description A filter carries a value outside its allowed list. The code is `invalid_filter` and the `detail` names the parameter. Also when a text parameter arrives as a list (for example `status[]=` or `format[]=`). */
+            403: components["responses"]["Forbidden"];
+            /** @description A filter could not be applied (`invalid_filter`): unsupported value in `retry_state` or `playground`, invalid `client_ref`, unrecognized amount, malformed `banks`, or a text filter sent as a list, for example `status[]=` or `format[]=`. */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -9245,6 +10017,7 @@ export interface operations {
                 };
             };
             429: components["responses"]["RateLimited"];
+            503: components["responses"]["Maintenance"];
         };
     };
     getValidation: {
@@ -9280,7 +10053,10 @@ export interface operations {
                 "X-View-As"?: components["parameters"]["ViewAsHeader"];
             };
             path: {
-                /** @description Validation UUID. */
+                /**
+                 * @description UUID v4 identifier of the validation.
+                 * @example 3fa85f64-5717-4562-b3fc-2c963f66afa6
+                 */
                 id: components["parameters"]["ValidationId"];
             };
             cookie?: never;
@@ -9290,9 +10066,9 @@ export interface operations {
             /** @description Full validation details. In pre-terminal states (`queued`, `processing`) includes `Retry-After` and `meta.next_poll_after_seconds`. */
             200: {
                 headers: {
-                    /** @description Weak ETag that changes on each state transition. It follows the `W/"{etag_version}-{status}-{beneficiary_saved}"` format, where the third segment is `1` when the beneficiary account is already in the owner's own catalog and `0` otherwise; it also changes when the beneficiary is saved or archived, even if the validation does not change. It can be included in `If-None-Match` to receive HTTP status `304` when nothing has changed. */
+                    /** @description Weak ETag in the `W/"{etag_version}-{status}-{beneficiary_saved}-{image_available}-{corrected_to}"` format. The third segment is `1` with the beneficiary account saved and `0` otherwise; the fourth is `1` when the receipt can be served; the last is the id of the most recent correction or `-` when there is none. It changes with any of them. Equivalent signatures are accepted in `If-None-Match`. */
                     ETag?: string;
-                    /** @description Seconds to wait before the next poll. Only present in `queued` and `processing` states. */
+                    /** @description Number of seconds to wait before the next poll. Only present in `queued` and `processing` states. */
                     "Retry-After"?: number;
                     /** @description Date when this operation was marked as deprecated (11 November 2026, RFC 8594). Spanish field names stop being accepted on 1 March 2027 (see the `Sunset` header). */
                     Deprecation?: string;
@@ -9304,15 +10080,22 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SuccessEnvelope"] & {
-                        data?: components["schemas"]["Validation"] & {
+                        meta: components["schemas"]["ResponseMeta"] & {
+                            /**
+                             * @description Number of seconds of recommended wait before querying again, same as `Retry-After`. It only appears with `status` `queued` or `processing`.
+                             * @example 2
+                             */
+                            next_poll_after_seconds?: number;
+                        };
+                        data: components["schemas"]["Validation"] & {
                             attributes?: {
                                 /**
-                                 * @description Name of the user who owns the validation. Only present when the validation belongs to a user account.
-                                 * @example María López
+                                 * @description Name of the person who owns the validation. Missing only when that account no longer exists.
+                                 * @example Nombre de ejemplo
                                  */
                                 user_name?: string;
                                 /**
-                                 * @description `true` when the validation's beneficiary account is already in the owner's own catalog (active beneficiary). With `true`, the detail does not offer “Save beneficiary”; with `false`, it does. It only looks at the owner's own catalog, never the global one: an archived beneficiary does not count.
+                                 * @description `true` when the beneficiary account is already active in the owning organization's own catalog. An archived link does not count; a partial or unresolvable account gives `false`.
                                  * @example false
                                  */
                                 beneficiary_saved?: boolean;
@@ -9323,9 +10106,19 @@ export interface operations {
             };
             304: components["responses"]["ValidationNotModified"];
             401: components["responses"]["Unauthorized"];
-            403: components["responses"]["Forbidden"];
+            /** @description Insufficient permission (`permission_denied`), unverified email (`email_verification_required`), or a read-only pass that is not admitted (`view_as_forbidden`, `view_as_route_not_allowed`, `view_as_session_only`). */
+            403: {
+                headers: {
+                    /** @description Only when the request authenticated with an API key or token and the permission is missing; the missing permission also travels in `meta.required_permission`. */
+                    "WWW-Authenticate"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /**
-             * @description Validation not found or not owned by the account (`not_found`).
+             * @description Validation missing, or foreign to the active organization with no platform read permission (`not_found`).
              * @example {
              *       "errors": [
              *         {
@@ -9349,9 +10142,13 @@ export interface operations {
                      *         }
                      *       ],
                      *       "meta": {
-                     *         "version": "1.193.0",
+                     *         "version": "1.422.0",
                      *         "api_version": "v1",
-                     *         "request_id": "bd4b2c17858c"
+                     *         "request_id": "bd4b2c17858cbd4b2c17858c",
+                     *         "datetime": {
+                     *           "timezone": "UTC",
+                     *           "format": "ISO 8601"
+                     *         }
                      *       }
                      *     }
                      */
@@ -9359,11 +10156,14 @@ export interface operations {
                 };
             };
             /**
-             * @description Invalid UUID in path (`invalid_uuid`).
+             * @description Invalid UUID v4 in the path: `validation_error` summary with the `invalid_uuid` field error.
              * @example {
              *       "errors": [
              *         {
              *           "detail": "Some data needs fixing."
+             *         },
+             *         {
+             *           "detail": "The field 'id' must be a valid UUID v4."
              *         }
              *       ]
              *     }
@@ -9380,12 +10180,24 @@ export interface operations {
                      *           "status": "422",
                      *           "code": "validation_error",
                      *           "detail": "Hay datos por corregir."
+                     *         },
+                     *         {
+                     *           "status": "422",
+                     *           "code": "invalid_uuid",
+                     *           "detail": "El campo 'id' debe ser un UUID v4 válido.",
+                     *           "source": {
+                     *             "pointer": "/data/id"
+                     *           }
                      *         }
                      *       ],
                      *       "meta": {
-                     *         "version": "1.193.0",
+                     *         "version": "1.422.0",
                      *         "api_version": "v1",
-                     *         "request_id": "a758440b01a5"
+                     *         "request_id": "a758440b01a5a758440b01a5",
+                     *         "datetime": {
+                     *           "timezone": "UTC",
+                     *           "format": "ISO 8601"
+                     *         }
                      *       }
                      *     }
                      */
@@ -9393,6 +10205,7 @@ export interface operations {
                 };
             };
             429: components["responses"]["RateLimited"];
+            503: components["responses"]["Maintenance"];
         };
     };
     deleteValidation: {
@@ -9400,14 +10213,17 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description Validation UUID. */
+                /**
+                 * @description UUID v4 identifier of the validation.
+                 * @example 3fa85f64-5717-4562-b3fc-2c963f66afa6
+                 */
                 id: components["parameters"]["ValidationId"];
             };
             cookie?: never;
         };
         requestBody?: never;
         responses: {
-            /** @description Validation withdrawn. Empty body. */
+            /** @description Validation withdrawn, or already withdrawn before. Empty body. */
             204: {
                 headers: {
                     [name: string]: unknown;
@@ -9415,9 +10231,19 @@ export interface operations {
                 content?: never;
             };
             401: components["responses"]["Unauthorized"];
-            403: components["responses"]["Forbidden"];
+            /** @description Insufficient permission (`permission_denied`), unverified email (`email_verification_required`), or a read-only pass presented on a write (`view_as_read_only`, `view_as_session_only`). */
+            403: {
+                headers: {
+                    /** @description Only when the request authenticated with an API key or token and the permission is missing; the missing permission also travels in `meta.required_permission`. */
+                    "WWW-Authenticate"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /**
-             * @description Validation not found or not owned by the account.
+             * @description Validation missing or foreign to the active organization (`not_found`).
              * @example {
              *       "errors": [
              *         {
@@ -9441,9 +10267,13 @@ export interface operations {
                      *         }
                      *       ],
                      *       "meta": {
-                     *         "version": "1.193.0",
+                     *         "version": "1.422.0",
                      *         "api_version": "v1",
-                     *         "request_id": "e696009aa652"
+                     *         "request_id": "e696009aa652e696009aa652",
+                     *         "datetime": {
+                     *           "timezone": "UTC",
+                     *           "format": "ISO 8601"
+                     *         }
                      *       }
                      *     }
                      */
@@ -9451,11 +10281,14 @@ export interface operations {
                 };
             };
             /**
-             * @description Invalid UUID in path (`invalid_uuid`).
+             * @description Invalid UUID v4 in the path: `validation_error` summary with the `invalid_uuid` field error.
              * @example {
              *       "errors": [
              *         {
              *           "detail": "Some data needs fixing."
+             *         },
+             *         {
+             *           "detail": "The field 'id' must be a valid UUID v4."
              *         }
              *       ]
              *     }
@@ -9472,12 +10305,24 @@ export interface operations {
                      *           "status": "422",
                      *           "code": "validation_error",
                      *           "detail": "Hay datos por corregir."
+                     *         },
+                     *         {
+                     *           "status": "422",
+                     *           "code": "invalid_uuid",
+                     *           "detail": "El campo 'id' debe ser un UUID v4 válido.",
+                     *           "source": {
+                     *             "pointer": "/data/id"
+                     *           }
                      *         }
                      *       ],
                      *       "meta": {
-                     *         "version": "1.193.0",
+                     *         "version": "1.422.0",
                      *         "api_version": "v1",
-                     *         "request_id": "ac9ee0fda4b7"
+                     *         "request_id": "ac9ee0fda4b7ac9ee0fda4b7",
+                     *         "datetime": {
+                     *           "timezone": "UTC",
+                     *           "format": "ISO 8601"
+                     *         }
                      *       }
                      *     }
                      */
@@ -9485,13 +10330,14 @@ export interface operations {
                 };
             };
             429: components["responses"]["RateLimited"];
+            503: components["responses"]["Maintenance"];
         };
     };
     downloadCep: {
         parameters: {
             query?: {
                 /**
-                 * @description Certificate format: `xml` (default) or `pdf`.
+                 * @description Filter — CEP format: `xml` (default) or `pdf`; uppercase is accepted. As a list (`format[]=`) it responds `400` with `invalid_export_format`.
                  * @example xml
                  */
                 format?: "xml" | "pdf";
@@ -9518,17 +10364,20 @@ export interface operations {
                 "X-View-As"?: components["parameters"]["ViewAsHeader"];
             };
             path: {
-                /** @description Validation UUID. */
+                /**
+                 * @description UUID v4 identifier of the validation.
+                 * @example 3fa85f64-5717-4562-b3fc-2c963f66afa6
+                 */
                 id: components["parameters"]["ValidationId"];
             };
             cookie?: never;
         };
         requestBody?: never;
         responses: {
-            /** @description CEP certificate file. `Content-Type` is `application/xml` or `application/pdf` based on the requested format. */
+            /** @description Stored CEP file, as an attachment. `Content-Type` is `application/xml` or `application/pdf` based on the format. */
             200: {
                 headers: {
-                    /** @description Download name in the `CEP-{validation_id}.{ext}` format. */
+                    /** @description Attachment named `CEP-{id}.xml` or `CEP-{id}.pdf`, based on the format. */
                     "Content-Disposition"?: string;
                     [name: string]: unknown;
                 };
@@ -9538,7 +10387,7 @@ export interface operations {
                 };
             };
             /**
-             * @description Format outside the allowlist (`invalid_export_format`).
+             * @description Format outside the allowlist (`invalid_export_format`); checked before the UUID.
              * @example {
              *       "errors": [
              *         {
@@ -9562,9 +10411,13 @@ export interface operations {
                      *         }
                      *       ],
                      *       "meta": {
-                     *         "version": "1.193.0",
+                     *         "version": "1.422.0",
                      *         "api_version": "v1",
-                     *         "request_id": "a061f7880480"
+                     *         "request_id": "a061f7880480a061f7880480",
+                     *         "datetime": {
+                     *           "timezone": "UTC",
+                     *           "format": "ISO 8601"
+                     *         }
                      *       }
                      *     }
                      */
@@ -9572,48 +10425,36 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
-            403: components["responses"]["Forbidden"];
-            /**
-             * @description Validation not found (`not_found`) or the CEP is not available for this validation (`cep_not_available`). The latter code is returned when `banxico_status` is neither `valid` nor `returned` or the requested file is missing.
-             * @example {
-             *       "errors": [
-             *         {
-             *           "detail": "We could not find what you requested."
-             *         }
-             *       ]
-             *     }
-             */
+            /** @description Insufficient permission (`permission_denied`), unverified email (`email_verification_required`), or a read-only pass that is not admitted (`view_as_forbidden`, `view_as_route_not_allowed`, `view_as_session_only`). */
+            403: {
+                headers: {
+                    /** @description Only when the request authenticated with an API key or token and the permission is missing; the missing permission also travels in `meta.required_permission`. */
+                    "WWW-Authenticate"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Validation missing, or foreign to the active organization with no platform read (`not_found`), or CEP not available (`cep_not_available`): verdict other than `valid` or `returned`, still processing, or no file in the requested format. */
             404: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    /**
-                     * @example {
-                     *       "errors": [
-                     *         {
-                     *           "status": "404",
-                     *           "code": "not_found",
-                     *           "detail": "No encontramos lo que pediste."
-                     *         }
-                     *       ],
-                     *       "meta": {
-                     *         "version": "1.193.0",
-                     *         "api_version": "v1",
-                     *         "request_id": "ad2622e2ab63"
-                     *       }
-                     *     }
-                     */
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
             410: components["responses"]["ValidationPurged"];
             /**
-             * @description Invalid UUID in path (`invalid_uuid`).
+             * @description Invalid UUID v4 in the path: `validation_error` summary with the `invalid_uuid` field error.
              * @example {
              *       "errors": [
              *         {
              *           "detail": "Some data needs fixing."
+             *         },
+             *         {
+             *           "detail": "The field 'id' must be a valid UUID v4."
              *         }
              *       ]
              *     }
@@ -9630,12 +10471,24 @@ export interface operations {
                      *           "status": "422",
                      *           "code": "validation_error",
                      *           "detail": "Hay datos por corregir."
+                     *         },
+                     *         {
+                     *           "status": "422",
+                     *           "code": "invalid_uuid",
+                     *           "detail": "El campo 'id' debe ser un UUID v4 válido.",
+                     *           "source": {
+                     *             "pointer": "/data/attributes/id"
+                     *           }
                      *         }
                      *       ],
                      *       "meta": {
-                     *         "version": "1.193.0",
+                     *         "version": "1.422.0",
                      *         "api_version": "v1",
-                     *         "request_id": "b5f03e9ca2a1"
+                     *         "request_id": "a1b2c3d4e5f66f5e4d3c2b1a",
+                     *         "datetime": {
+                     *           "timezone": "UTC",
+                     *           "format": "ISO 8601"
+                     *         }
                      *       }
                      *     }
                      */
@@ -9643,6 +10496,7 @@ export interface operations {
                 };
             };
             429: components["responses"]["RateLimited"];
+            503: components["responses"]["Maintenance"];
         };
     };
     sendCepToTelegram: {
@@ -9677,7 +10531,10 @@ export interface operations {
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKeyHeader"];
             };
             path: {
-                /** @description Validation UUID. */
+                /**
+                 * @description UUID v4 identifier of the validation.
+                 * @example 3fa85f64-5717-4562-b3fc-2c963f66afa6
+                 */
                 id: components["parameters"]["ValidationId"];
             };
             cookie?: never;
@@ -9687,7 +10544,7 @@ export interface operations {
             /** @description CEP delivery was accepted and is pending delivery to the linked Telegram chat. */
             202: {
                 headers: {
-                    /** @description Only present when the request included the `Idempotency-Key` header. `false` marks a fresh response; `true` marks a response reused from the idempotency cache, which remains valid for 24 hours per account, endpoint, and key. */
+                    /** @description Only present when the request included `Idempotency-Key`. `false` marks a fresh response; `true` marks a response reused from the idempotency cache, which remains valid for 24 hours per active organization, endpoint, and key. */
                     "Idempotent-Replayed"?: "true" | "false";
                     [name: string]: unknown;
                 };
@@ -9701,26 +10558,29 @@ export interface operations {
                              * @example f47ac10b-58cc-4372-a567-0e02b2c3d479
                              */
                             id?: string;
+                            /** @description Queued delivery data. */
                             attributes?: {
-                                /** @example true */
+                                /**
+                                 * @description `true` when delivery was queued; it does not confirm the message arrived.
+                                 * @example true
+                                 */
                                 queued?: boolean;
                             };
                         };
                     };
                 };
             };
-            401: components["responses"]["Unauthorized"];
             /**
-             * @description The `validations.retries.manage` permission is missing (`permission_denied`). The "Validate" and "Full access" API key presets include it. With "Read only", or with an explicit permission list that leaves it out, this operation responds `403`.
+             * @description Invalid `Idempotency-Key` format (`invalid_idempotency_key`).
              * @example {
              *       "errors": [
              *         {
-             *           "detail": "You do not have permission to access this resource."
+             *           "detail": "The idempotency key format is not valid."
              *         }
              *       ]
              *     }
              */
-            403: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -9729,22 +10589,39 @@ export interface operations {
                      * @example {
                      *       "errors": [
                      *         {
-                     *           "status": "403",
-                     *           "code": "permission_denied",
-                     *           "detail": "No tienes permiso para acceder a este recurso."
+                     *           "status": "400",
+                     *           "code": "invalid_idempotency_key",
+                     *           "detail": "La clave de idempotencia no tiene un formato válido."
                      *         }
                      *       ],
                      *       "meta": {
-                     *         "version": "1.51.0",
-                     *         "request_id": "d5e6f7a8b9c00c9b8a7f6e5d"
+                     *         "version": "1.422.0",
+                     *         "api_version": "v1",
+                     *         "request_id": "a1b2c3d4e5f66f5e4d3c2b1a",
+                     *         "datetime": {
+                     *           "timezone": "UTC",
+                     *           "format": "ISO 8601"
+                     *         }
                      *       }
                      *     }
                      */
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
+            401: components["responses"]["Unauthorized"];
+            /** @description Insufficient permission (`permission_denied`), unverified email (`email_verification_required`), or a read-only pass presented on a write (`view_as_read_only`, `view_as_session_only`). */
+            403: {
+                headers: {
+                    /** @description Only when the request authenticated with an API key or token and the permission is missing; the missing permission also travels in `meta.required_permission`. */
+                    "WWW-Authenticate"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /**
-             * @description Validation not found or not owned by the account (`not_found`).
+             * @description Validation missing or foreign to the active organization (`not_found`).
              * @example {
              *       "errors": [
              *         {
@@ -9768,18 +10645,24 @@ export interface operations {
                      *         }
                      *       ],
                      *       "meta": {
-                     *         "version": "1.193.0",
+                     *         "version": "1.422.0",
                      *         "api_version": "v1",
-                     *         "request_id": "a3342e2cf3c8"
+                     *         "request_id": "a3342e2cf3c8a3342e2cf3c8",
+                     *         "datetime": {
+                     *           "timezone": "UTC",
+                     *           "format": "ISO 8601"
+                     *         }
                      *       }
                      *     }
                      */
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description The CEP is unavailable (`cep_not_available`) or the account has no linked Telegram chat (`telegram_not_linked`). */
+            /** @description No PDF CEP (`cep_not_available`), no linked Telegram chat (`telegram_not_linked`), or a request in progress with the same `Idempotency-Key` (`idempotency_key_in_progress`, with `Retry-After` and `meta.retry_after`). */
             409: {
                 headers: {
+                    /** @description Number of seconds to wait before retrying with the same key. Only with `idempotency_key_in_progress`. */
+                    "Retry-After"?: number;
                     [name: string]: unknown;
                 };
                 content: {
@@ -9787,72 +10670,25 @@ export interface operations {
                 };
             };
             410: components["responses"]["ValidationPurged"];
-            /**
-             * @description Invalid UUID in path (`invalid_uuid`).
-             * @example {
-             *       "errors": [
-             *         {
-             *           "detail": "Some data needs fixing."
-             *         }
-             *       ]
-             *     }
-             */
+            415: components["responses"]["UnsupportedMediaType"];
+            /** @description Idempotency key reused with a different body (`idempotency_key_reused`) or invalid UUID v4: `validation_error` summary with `invalid_uuid`. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    /**
-                     * @example {
-                     *       "errors": [
-                     *         {
-                     *           "status": "422",
-                     *           "code": "validation_error",
-                     *           "detail": "Hay datos por corregir."
-                     *         }
-                     *       ],
-                     *       "meta": {
-                     *         "version": "1.193.0",
-                     *         "api_version": "v1",
-                     *         "request_id": "a1bb236c17bf"
-                     *       }
-                     *     }
-                     */
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
             429: components["responses"]["RateLimited"];
-            /**
-             * @description Delivery could not be started (`dispatch_failed`).
-             * @example {
-             *       "errors": [
-             *         {
-             *           "detail": "We could not start the request."
-             *         }
-             *       ]
-             *     }
-             */
+            /** @description Delivery could not be queued (`dispatch_failed`) or this part of the service is under maintenance (`maintenance`, with `Retry-After`). */
             503: {
                 headers: {
+                    /** @description Number of seconds to wait before retrying. Only with `maintenance`. */
+                    "Retry-After"?: number;
                     [name: string]: unknown;
                 };
                 content: {
-                    /**
-                     * @example {
-                     *       "errors": [
-                     *         {
-                     *           "status": "503",
-                     *           "code": "dispatch_failed",
-                     *           "detail": "No pudimos iniciar la solicitud."
-                     *         }
-                     *       ],
-                     *       "meta": {
-                     *         "version": "1.193.0",
-                     *         "api_version": "v1",
-                     *         "request_id": "c5f6509e8acd"
-                     *       }
-                     *     }
-                     */
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
@@ -9883,7 +10719,10 @@ export interface operations {
                 "X-View-As"?: components["parameters"]["ViewAsHeader"];
             };
             path: {
-                /** @description Validation UUID. */
+                /**
+                 * @description UUID v4 identifier of the validation.
+                 * @example 3fa85f64-5717-4562-b3fc-2c963f66afa6
+                 */
                 id: components["parameters"]["ValidationId"];
             };
             cookie?: never;
@@ -9914,42 +10753,27 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
-            403: components["responses"]["Forbidden"];
-            /**
-             * @description Validation not found (`not_found`) or no image is available (`image_not_available`).
-             * @example {
-             *       "errors": [
-             *         {
-             *           "detail": "We could not find what you requested."
-             *         }
-             *       ]
-             *     }
-             */
+            /** @description Insufficient permission (`permission_denied`), unverified email (`email_verification_required`), or a read-only pass that is not admitted (`view_as_forbidden`, `view_as_route_not_allowed`, `view_as_session_only`). */
+            403: {
+                headers: {
+                    /** @description Only when the request authenticated with an API key or token and the permission is missing; the missing permission also travels in `meta.required_permission`. */
+                    "WWW-Authenticate"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Validation missing, or foreign to the active organization with no platform permission (`not_found`), or no image available (`image_not_available`). */
             404: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    /**
-                     * @example {
-                     *       "errors": [
-                     *         {
-                     *           "status": "404",
-                     *           "code": "not_found",
-                     *           "detail": "No encontramos lo que pediste."
-                     *         }
-                     *       ],
-                     *       "meta": {
-                     *         "version": "1.193.0",
-                     *         "api_version": "v1",
-                     *         "request_id": "bd8fd99b15bf"
-                     *       }
-                     *     }
-                     */
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description The image does not exist by the client's decision: the validation was created with `retain_image=false` (`image_not_retained`) or was purged (`validation_purged`). */
+            /** @description The image no longer exists: the validation was created with `retain_image=false` (`image_not_retained`) or was purged (`validation_purged`). */
             410: {
                 headers: {
                     [name: string]: unknown;
@@ -9959,11 +10783,14 @@ export interface operations {
                 };
             };
             /**
-             * @description Invalid UUID in path (`invalid_uuid`).
+             * @description Invalid UUID v4 in the path: `validation_error` summary with the `invalid_uuid` field error.
              * @example {
              *       "errors": [
              *         {
              *           "detail": "Some data needs fixing."
+             *         },
+             *         {
+             *           "detail": "The field 'id' must be a valid UUID v4."
              *         }
              *       ]
              *     }
@@ -9980,12 +10807,24 @@ export interface operations {
                      *           "status": "422",
                      *           "code": "validation_error",
                      *           "detail": "Hay datos por corregir."
+                     *         },
+                     *         {
+                     *           "status": "422",
+                     *           "code": "invalid_uuid",
+                     *           "detail": "El campo 'id' debe ser un UUID v4 válido.",
+                     *           "source": {
+                     *             "pointer": "/data/id"
+                     *           }
                      *         }
                      *       ],
                      *       "meta": {
-                     *         "version": "1.193.0",
+                     *         "version": "1.422.0",
                      *         "api_version": "v1",
-                     *         "request_id": "f4ae25da5af5"
+                     *         "request_id": "f4ae25da5af5f4ae25da5af5",
+                     *         "datetime": {
+                     *           "timezone": "UTC",
+                     *           "format": "ISO 8601"
+                     *         }
                      *       }
                      *     }
                      */
@@ -9993,6 +10832,7 @@ export interface operations {
                 };
             };
             429: components["responses"]["RateLimited"];
+            503: components["responses"]["Maintenance"];
         };
     };
     listValidationRetryAttempts: {
@@ -10020,14 +10860,17 @@ export interface operations {
                 "X-View-As"?: components["parameters"]["ViewAsHeader"];
             };
             path: {
-                /** @description Validation UUID. */
+                /**
+                 * @description UUID v4 identifier of the validation.
+                 * @example 3fa85f64-5717-4562-b3fc-2c963f66afa6
+                 */
                 id: components["parameters"]["ValidationId"];
             };
             cookie?: never;
         };
         requestBody?: never;
         responses: {
-            /** @description List of retry attempts in chronological order by ascending `attempt_number`. */
+            /** @description Complete list of attempts, unpaginated, by ascending `attempt_number`. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -10039,9 +10882,19 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
-            403: components["responses"]["Forbidden"];
+            /** @description Insufficient permission (`permission_denied`), unverified email (`email_verification_required`), or a read-only pass that is not admitted (`view_as_forbidden`, `view_as_route_not_allowed`, `view_as_session_only`). */
+            403: {
+                headers: {
+                    /** @description Only when the request authenticated with an API key or token and the permission is missing; the missing permission also travels in `meta.required_permission`. */
+                    "WWW-Authenticate"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /**
-             * @description Validation not found (`not_found`).
+             * @description Validation missing or foreign to the active organization (`not_found`).
              * @example {
              *       "errors": [
              *         {
@@ -10065,9 +10918,13 @@ export interface operations {
                      *         }
                      *       ],
                      *       "meta": {
-                     *         "version": "1.193.0",
+                     *         "version": "1.422.0",
                      *         "api_version": "v1",
-                     *         "request_id": "ad1d99818481"
+                     *         "request_id": "ad1d99818481ad1d99818481",
+                     *         "datetime": {
+                     *           "timezone": "UTC",
+                     *           "format": "ISO 8601"
+                     *         }
                      *       }
                      *     }
                      */
@@ -10076,11 +10933,14 @@ export interface operations {
             };
             410: components["responses"]["ValidationPurged"];
             /**
-             * @description Invalid UUID in path (`invalid_uuid`).
+             * @description Invalid UUID v4 in the path: `validation_error` summary with the `invalid_uuid` field error.
              * @example {
              *       "errors": [
              *         {
              *           "detail": "Some data needs fixing."
+             *         },
+             *         {
+             *           "detail": "The field 'id' must be a valid UUID v4."
              *         }
              *       ]
              *     }
@@ -10097,12 +10957,24 @@ export interface operations {
                      *           "status": "422",
                      *           "code": "validation_error",
                      *           "detail": "Hay datos por corregir."
+                     *         },
+                     *         {
+                     *           "status": "422",
+                     *           "code": "invalid_uuid",
+                     *           "detail": "El campo 'id' debe ser un UUID v4 válido.",
+                     *           "source": {
+                     *             "pointer": "/data/attributes/id"
+                     *           }
                      *         }
                      *       ],
                      *       "meta": {
-                     *         "version": "1.193.0",
+                     *         "version": "1.422.0",
                      *         "api_version": "v1",
-                     *         "request_id": "e566ff1a7233"
+                     *         "request_id": "a1b2c3d4e5f66f5e4d3c2b1a",
+                     *         "datetime": {
+                     *           "timezone": "UTC",
+                     *           "format": "ISO 8601"
+                     *         }
                      *       }
                      *     }
                      */
@@ -10110,6 +10982,7 @@ export interface operations {
                 };
             };
             429: components["responses"]["RateLimited"];
+            503: components["responses"]["Maintenance"];
         };
     };
     updateValidationRetryPolicy: {
@@ -10144,7 +11017,10 @@ export interface operations {
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKeyHeader"];
             };
             path: {
-                /** @description Validation UUID. */
+                /**
+                 * @description UUID v4 identifier of the validation.
+                 * @example 3fa85f64-5717-4562-b3fc-2c963f66afa6
+                 */
                 id: components["parameters"]["ValidationId"];
             };
             cookie?: never;
@@ -10155,16 +11031,50 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Retry policy activated. Returns the full current state of the retry cycle. */
+            /** @description Policy activated or reconfigured, with the full cycle state. */
             200: {
                 headers: {
-                    /** @description Only present when the request included `Idempotency-Key`. `true` marks a response reused from the idempotency cache, which remains valid for 24 hours per account, endpoint, and key. */
+                    /** @description Only present when the request included `Idempotency-Key`. `false` marks a fresh response; `true` marks a response reused from the idempotency cache, which remains valid for 24 hours per active organization, endpoint, and key. */
                     "Idempotent-Replayed"?: "true" | "false";
                     [name: string]: unknown;
                 };
                 content: {
+                    /**
+                     * @example {
+                     *       "data": {
+                     *         "type": "validation",
+                     *         "id": "f47ac10b-58cc-4372-a567-0e02b2c3d479",
+                     *         "attributes": {
+                     *           "retry_state": {
+                     *             "enabled": true,
+                     *             "max_retries": 3,
+                     *             "interval_seconds": 600,
+                     *             "outcomes": [
+                     *               "not_found",
+                     *               "cep_unavailable"
+                     *             ],
+                     *             "attempts_completed": 0,
+                     *             "next_attempt_at": "2026-10-02T09:40:00Z",
+                     *             "resolved_at": null,
+                     *             "exhausted_at": null,
+                     *             "cancelled_at": null,
+                     *             "terminal_state": "pending"
+                     *           }
+                     *         }
+                     *       },
+                     *       "meta": {
+                     *         "version": "1.422.0",
+                     *         "api_version": "v1",
+                     *         "request_id": "a1b2c3d4e5f66f5e4d3c2b1a",
+                     *         "datetime": {
+                     *           "timezone": "UTC",
+                     *           "format": "ISO 8601"
+                     *         }
+                     *       }
+                     *     }
+                     */
                     "application/json": components["schemas"]["SuccessEnvelope"] & {
-                        /** @description JSON:API resource with the updated policy state. */
+                        /** @description Retry cycle data after activating the policy. */
                         data?: components["schemas"]["JsonApiResourceBase"] & {
                             /** @example validation */
                             type?: string;
@@ -10175,7 +11085,7 @@ export interface operations {
                     };
                 };
             };
-            /** @description The request body is empty or is not valid JSON. */
+            /** @description Empty body (`body_empty`), invalid JSON (`invalid_json`), or invalid `Idempotency-Key` format (`invalid_idempotency_key`). */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -10185,17 +11095,28 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
+            /** @description Insufficient permission (`permission_denied`), unverified email (`email_verification_required`), or a read-only pass presented on a write (`view_as_read_only`, `view_as_session_only`). */
+            403: {
+                headers: {
+                    /** @description Only when the request authenticated with an API key or token and the permission is missing; the missing permission also travels in `meta.required_permission`. */
+                    "WWW-Authenticate"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /**
-             * @description The `validations.retries.manage` permission is missing (`permission_denied`). The "Validate" and "Full access" API key presets include it. With "Read only", or with an explicit permission list that leaves it out, this operation responds `403`.
+             * @description Validation missing or foreign to the active organization (`not_found`).
              * @example {
              *       "errors": [
              *         {
-             *           "detail": "You do not have permission to access this resource."
+             *           "detail": "We could not find what you requested."
              *         }
              *       ]
              *     }
              */
-            403: {
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -10204,32 +11125,39 @@ export interface operations {
                      * @example {
                      *       "errors": [
                      *         {
-                     *           "status": "403",
-                     *           "code": "permission_denied",
-                     *           "detail": "No tienes permiso para acceder a este recurso."
+                     *           "status": "404",
+                     *           "code": "not_found",
+                     *           "detail": "No encontramos lo que pediste."
                      *         }
                      *       ],
                      *       "meta": {
-                     *         "version": "1.51.0",
-                     *         "request_id": "d5e6f7a8b9c00c9b8a7f6e5d"
+                     *         "version": "1.422.0",
+                     *         "api_version": "v1",
+                     *         "request_id": "a1b2c3d4e5f66f5e4d3c2b1a",
+                     *         "datetime": {
+                     *           "timezone": "UTC",
+                     *           "format": "ISO 8601"
+                     *         }
                      *       }
                      *     }
                      */
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Validation not found or not owned by the account (`not_found`). */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorResponse"];
-                };
-            };
+            409: components["responses"]["IdempotencyKeyInProgress"];
             410: components["responses"]["ValidationPurged"];
             413: components["responses"]["PayloadTooLarge"];
-            /** @description Invalid policy or precondition not met. `retry_policy_invalid`, the shape, range, or outcome is not allowed; `retry_not_supported_for_bulk`, the validation came from an import; `retry_not_applicable`, its status is outside the three that admit a retry (`not_found`, `cep_unavailable`, `error`) or it changed meanwhile; `retry_already_resolved`, the cycle already closed (a resolved cycle normally responds `retry_not_applicable`, because the status is checked first); `retry_age_exceeded`, the validation is older than `max_age_seconds`; `retry_pending_cap_exceeded`, the account hit its pending cap or its 24-hour dispatched cap; `reactivation_cap_exceeded`, that validation hit its reactivation cap. */
+            415: components["responses"]["UnsupportedMediaType"];
+            /**
+             * @description Policy or precondition not admitted: `retry_policy_invalid`,
+             *     `retry_not_supported_for_bulk`, `retry_not_applicable`,
+             *     `retry_already_resolved`, `retry_age_exceeded`,
+             *     `retry_pending_cap_exceeded`, or `reactivation_cap_exceeded`.
+             *
+             *     Also `idempotency_key_reused` or `invalid_uuid`. A resolved
+             *     cycle normally responds `retry_not_applicable`, because the
+             *     status is checked before `retry_already_resolved`.
+             */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -10239,6 +11167,7 @@ export interface operations {
                 };
             };
             429: components["responses"]["RateLimited"];
+            503: components["responses"]["Maintenance"];
         };
     };
     cancelValidationRetries: {
@@ -10273,7 +11202,10 @@ export interface operations {
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKeyHeader"];
             };
             path: {
-                /** @description Validation UUID. */
+                /**
+                 * @description UUID v4 identifier of the validation.
+                 * @example 3fa85f64-5717-4562-b3fc-2c963f66afa6
+                 */
                 id: components["parameters"]["ValidationId"];
             };
             cookie?: never;
@@ -10283,13 +11215,47 @@ export interface operations {
             /** @description Retry cycle cancelled. `retry_state.terminal_state` is now `cancelled`. */
             200: {
                 headers: {
-                    /** @description Only present when the request included `Idempotency-Key`. `true` marks a response reused from the idempotency cache, which remains valid for 24 hours per account, endpoint, and key. */
+                    /** @description Only present when the request included `Idempotency-Key`. `false` marks a fresh response; `true` marks a response reused from the idempotency cache, which remains valid for 24 hours per active organization, endpoint, and key. */
                     "Idempotent-Replayed"?: "true" | "false";
                     [name: string]: unknown;
                 };
                 content: {
+                    /**
+                     * @example {
+                     *       "data": {
+                     *         "type": "validation",
+                     *         "id": "f47ac10b-58cc-4372-a567-0e02b2c3d479",
+                     *         "attributes": {
+                     *           "retry_state": {
+                     *             "enabled": true,
+                     *             "max_retries": 3,
+                     *             "interval_seconds": 600,
+                     *             "outcomes": [
+                     *               "not_found",
+                     *               "cep_unavailable"
+                     *             ],
+                     *             "attempts_completed": 1,
+                     *             "next_attempt_at": null,
+                     *             "resolved_at": null,
+                     *             "exhausted_at": null,
+                     *             "cancelled_at": "2026-10-02T09:30:00Z",
+                     *             "terminal_state": "cancelled"
+                     *           }
+                     *         }
+                     *       },
+                     *       "meta": {
+                     *         "version": "1.422.0",
+                     *         "api_version": "v1",
+                     *         "request_id": "a1b2c3d4e5f66f5e4d3c2b1a",
+                     *         "datetime": {
+                     *           "timezone": "UTC",
+                     *           "format": "ISO 8601"
+                     *         }
+                     *       }
+                     *     }
+                     */
                     "application/json": components["schemas"]["SuccessEnvelope"] & {
-                        /** @description JSON:API resource with the updated cycle state. */
+                        /** @description Retry cycle data after the cancellation. */
                         data?: components["schemas"]["JsonApiResourceBase"] & {
                             /** @example validation */
                             type?: string;
@@ -10300,18 +11266,17 @@ export interface operations {
                     };
                 };
             };
-            401: components["responses"]["Unauthorized"];
             /**
-             * @description The `validations.retries.manage` permission is missing (`permission_denied`). The "Validate" and "Full access" API key presets include it. With "Read only", or with an explicit permission list that leaves it out, this operation responds `403`.
+             * @description Invalid `Idempotency-Key` format (`invalid_idempotency_key`).
              * @example {
              *       "errors": [
              *         {
-             *           "detail": "You do not have permission to access this resource."
+             *           "detail": "The idempotency key format is not valid."
              *         }
              *       ]
              *     }
              */
-            403: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -10320,22 +11285,39 @@ export interface operations {
                      * @example {
                      *       "errors": [
                      *         {
-                     *           "status": "403",
-                     *           "code": "permission_denied",
-                     *           "detail": "No tienes permiso para acceder a este recurso."
+                     *           "status": "400",
+                     *           "code": "invalid_idempotency_key",
+                     *           "detail": "La clave de idempotencia no tiene un formato válido."
                      *         }
                      *       ],
                      *       "meta": {
-                     *         "version": "1.51.0",
-                     *         "request_id": "d5e6f7a8b9c00c9b8a7f6e5d"
+                     *         "version": "1.422.0",
+                     *         "api_version": "v1",
+                     *         "request_id": "a1b2c3d4e5f66f5e4d3c2b1a",
+                     *         "datetime": {
+                     *           "timezone": "UTC",
+                     *           "format": "ISO 8601"
+                     *         }
                      *       }
                      *     }
                      */
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
+            401: components["responses"]["Unauthorized"];
+            /** @description Insufficient permission (`permission_denied`), unverified email (`email_verification_required`), or a read-only pass presented on a write (`view_as_read_only`, `view_as_session_only`). */
+            403: {
+                headers: {
+                    /** @description Only when the request authenticated with an API key or token and the permission is missing; the missing permission also travels in `meta.required_permission`. */
+                    "WWW-Authenticate"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /**
-             * @description Validation not found or not owned by the account (`not_found`).
+             * @description Validation missing or foreign to the active organization (`not_found`).
              * @example {
              *       "errors": [
              *         {
@@ -10359,51 +11341,33 @@ export interface operations {
                      *         }
                      *       ],
                      *       "meta": {
-                     *         "version": "1.193.0",
+                     *         "version": "1.422.0",
                      *         "api_version": "v1",
-                     *         "request_id": "dd4a620065bc"
+                     *         "request_id": "dd4a620065bcdd4a620065bc",
+                     *         "datetime": {
+                     *           "timezone": "UTC",
+                     *           "format": "ISO 8601"
+                     *         }
                      *       }
                      *     }
                      */
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
+            409: components["responses"]["IdempotencyKeyInProgress"];
             410: components["responses"]["ValidationPurged"];
-            /**
-             * @description No active retry cycle to cancel (code `retry_not_active`). Invalid UUID (`invalid_uuid`).
-             * @example {
-             *       "errors": [
-             *         {
-             *           "detail": "Some data needs fixing."
-             *         }
-             *       ]
-             *     }
-             */
+            415: components["responses"]["UnsupportedMediaType"];
+            /** @description No active cycle (`retry_not_active`), idempotency key reused with a different body (`idempotency_key_reused`), or invalid UUID v4: `validation_error` summary with `invalid_uuid`. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    /**
-                     * @example {
-                     *       "errors": [
-                     *         {
-                     *           "status": "422",
-                     *           "code": "validation_error",
-                     *           "detail": "Hay datos por corregir."
-                     *         }
-                     *       ],
-                     *       "meta": {
-                     *         "version": "1.193.0",
-                     *         "api_version": "v1",
-                     *         "request_id": "c8a977ba1f14"
-                     *       }
-                     *     }
-                     */
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
             429: components["responses"]["RateLimited"];
+            503: components["responses"]["Maintenance"];
         };
     };
     recheckValidation: {
@@ -10411,7 +11375,10 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description Validation UUID. */
+                /**
+                 * @description UUID v4 identifier of the validation.
+                 * @example 3fa85f64-5717-4562-b3fc-2c963f66afa6
+                 */
                 id: components["parameters"]["ValidationId"];
             };
             cookie?: never;
@@ -10421,7 +11388,13 @@ export interface operations {
             /** @description Payment status queried. Returns the validation and, in `meta.recheck`, when it was queried, whether it changed to `returned`, and what verdict it had before. */
             200: {
                 headers: {
-                    /** @description Weak ETag of the validation after the query. It follows the `W/"{etag_version}-{status}-{beneficiary_saved}"` format, where the third segment is `1` when the beneficiary account is already in the owner's own catalog and `0` otherwise; it rises on every query, even when the verdict does not change. */
+                    /**
+                     * @description Weak ETag after the check, in the same format as the details:
+                     *     `W/"{etag_version}-{status}-{beneficiary_saved}-{image_available}-{corrected_to}"`.
+                     *
+                     *     It rises when Banxico is queried, even if the verdict does
+                     *     not change; with no query, it does not.
+                     */
                     ETag?: string;
                     /** @description Date when this operation was marked as deprecated (11 November 2026, RFC 8594). Spanish field names stop being accepted on 1 March 2027 (see the `Sunset` header). */
                     Deprecation?: string;
@@ -10433,62 +11406,40 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SuccessEnvelope"] & {
-                        data?: components["schemas"]["Validation"] & {
+                        data: components["schemas"]["Validation"] & {
                             attributes?: {
                                 /**
-                                 * @description Name of the user who owns the validation. Only present when the validation belongs to a user account.
-                                 * @example María López
+                                 * @description Name of the person who owns the validation. Missing only when that account no longer exists.
+                                 * @example Nombre de ejemplo
                                  */
                                 user_name?: string;
                                 /**
-                                 * @description `true` when the validation's beneficiary account is already in the owner's own catalog (active beneficiary). With `true`, the detail does not offer “Save beneficiary”; with `false`, it does. It only looks at the owner's own catalog, never the global one: an archived beneficiary does not count.
+                                 * @description `true` when the beneficiary account is already active in the owning organization's own catalog. An archived link does not count; a partial or unresolvable account gives `false`.
                                  * @example false
                                  */
                                 beneficiary_saved?: boolean;
                             };
                         };
-                        meta?: {
+                        meta: {
                             recheck?: components["schemas"]["ValidationRecheckMeta"];
                         };
                     };
                 };
             };
             401: components["responses"]["Unauthorized"];
-            /**
-             * @description The `validations.retries.manage` permission is missing (`permission_denied`). The "Validate" and "Full access" API key presets include it. With "Read only", or with an explicit permission list that leaves it out, this operation responds `403`.
-             * @example {
-             *       "errors": [
-             *         {
-             *           "detail": "You do not have permission to access this resource."
-             *         }
-             *       ]
-             *     }
-             */
+            /** @description Insufficient permission (`permission_denied`), unverified email (`email_verification_required`), or a read-only pass presented on a write (`view_as_read_only`, `view_as_session_only`). */
             403: {
                 headers: {
+                    /** @description Only when the request authenticated with an API key or token and the permission is missing; the missing permission also travels in `meta.required_permission`. */
+                    "WWW-Authenticate"?: string;
                     [name: string]: unknown;
                 };
                 content: {
-                    /**
-                     * @example {
-                     *       "errors": [
-                     *         {
-                     *           "status": "403",
-                     *           "code": "permission_denied",
-                     *           "detail": "No tienes permiso para acceder a este recurso."
-                     *         }
-                     *       ],
-                     *       "meta": {
-                     *         "version": "1.51.0",
-                     *         "request_id": "d5e6f7a8b9c00c9b8a7f6e5d"
-                     *       }
-                     *     }
-                     */
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
             /**
-             * @description Validation not found, withdrawn, or not owned by the account (`not_found`).
+             * @description Validation missing, withdrawn from the history, or foreign to the active organization (`not_found`).
              * @example {
              *       "errors": [
              *         {
@@ -10512,9 +11463,13 @@ export interface operations {
                      *         }
                      *       ],
                      *       "meta": {
-                     *         "version": "1.193.0",
+                     *         "version": "1.422.0",
                      *         "api_version": "v1",
-                     *         "request_id": "f587401d1c18"
+                     *         "request_id": "f587401d1c18f587401d1c18",
+                     *         "datetime": {
+                     *           "timezone": "UTC",
+                     *           "format": "ISO 8601"
+                     *         }
                      *       }
                      *     }
                      */
@@ -10522,50 +11477,33 @@ export interface operations {
                 };
             };
             410: components["responses"]["ValidationPurged"];
-            /**
-             * @description The validation cannot be queried: its status is neither `valid` nor `returned` (code `recheck_not_eligible`, with the status in `meta.status`) or it is older than the window (code `recheck_window_expired`, with the window in `meta.window_hours`). Invalid UUID (`invalid_uuid`).
-             * @example {
-             *       "errors": [
-             *         {
-             *           "detail": "Some data needs fixing."
-             *         }
-             *       ]
-             *     }
-             */
+            415: components["responses"]["UnsupportedMediaType"];
+            /** @description Not queryable (`recheck_not_eligible`, with the status in `meta.status`; also a test validation), outside the window (`recheck_window_expired`, with `meta.window_hours`), or invalid UUID v4 (`invalid_uuid`). */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    /**
-                     * @example {
-                     *       "errors": [
-                     *         {
-                     *           "status": "422",
-                     *           "code": "validation_error",
-                     *           "detail": "Hay datos por corregir."
-                     *         }
-                     *       ],
-                     *       "meta": {
-                     *         "version": "1.193.0",
-                     *         "api_version": "v1",
-                     *         "request_id": "ab1a5f68af08"
-                     *       }
-                     *     }
-                     */
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
             /** @description The validation was queried less than 10 minutes ago (code `recheck_rate_limited`). `Retry-After` and `meta.retry_after` give the seconds left. The API key request limit (`rate_limit_exceeded`) responds the same way. */
             429: {
                 headers: {
-                    /** @description Seconds left before this validation can be queried again. */
+                    /** @description Number of seconds left before this validation can be queried again, or before retrying after the key limit. */
                     "Retry-After"?: number;
-                    /** @description Configured request cap for this bucket. It is emitted on every 429 and, on the authenticated API, also on successful responses, where it is the per-key cap of the account plan. */
+                    /** @description Request cap of the window that was exhausted. On successful responses of the authenticated API it is the per-account cap of the plan, or the credential cap when it is the narrower one. */
                     "X-RateLimit-Limit"?: number;
-                    /** @description Requests remaining in the current window. It is 0 on `rate_limit_exceeded`; on `recheck_rate_limited` the `X-RateLimit-*` headers describe the general limit. On a successful response of the authenticated API it is what is left of the per-key cap. */
+                    /** @description Number of requests remaining in the current window. It is 0 on `rate_limit_exceeded`; on `recheck_rate_limited` the `X-RateLimit-*` headers describe the general limit. On a successful response of the authenticated API it is what is left of the cap reported by `X-RateLimit-Limit`. */
                     "X-RateLimit-Remaining"?: number;
-                    /** @description Absolute Unix epoch (seconds) when the window resets. Emitted on every 429, alongside Retry-After, and on successful responses of the authenticated API. On `recheck_rate_limited` it is that of the general window, not of this validation's wait (`Retry-After` gives that one). */
+                    /**
+                     * @description Absolute instant, in Unix seconds, when the window resets.
+                     *     Emitted on every `429`, alongside `Retry-After`, and on
+                     *     successful responses of the authenticated API.
+                     *
+                     *     On `recheck_rate_limited` it is that of the general window,
+                     *     not of this validation's wait; `Retry-After` gives that one.
+                     */
                     "X-RateLimit-Reset"?: number;
                     [name: string]: unknown;
                 };
@@ -10573,10 +11511,10 @@ export interface operations {
                     "application/json": components["schemas"]["RetryAfterError"];
                 };
             };
-            /** @description Banxico did not return a readable status, or the status query is switched off (code `recheck_unavailable`). The validation does not change and keeps its interval. `Retry-After` and `meta.retry_after` suggest waiting 60 seconds. */
+            /** @description Banxico did not return a readable status, or the query is switched off (`recheck_unavailable`): the validation does not change and does not consume the interval. Or maintenance (`maintenance`). `Retry-After` and `meta.retry_after` suggest the wait. */
             503: {
                 headers: {
-                    /** @description Seconds suggested before retrying. */
+                    /** @description Number of seconds suggested before retrying. */
                     "Retry-After"?: number;
                     [name: string]: unknown;
                 };
@@ -10591,7 +11529,10 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description Validation UUID. */
+                /**
+                 * @description UUID v4 identifier of the validation.
+                 * @example 3fa85f64-5717-4562-b3fc-2c963f66afa6
+                 */
                 id: components["parameters"]["ValidationId"];
             };
             cookie?: never;
@@ -10608,9 +11549,19 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
-            403: components["responses"]["Forbidden"];
+            /** @description Insufficient permission (`permission_denied`), unverified email (`email_verification_required`), or a read-only pass presented on a write (`view_as_read_only`, `view_as_session_only`). */
+            403: {
+                headers: {
+                    /** @description Only when the request authenticated with an API key or token and the permission is missing; the missing permission also travels in `meta.required_permission`. */
+                    "WWW-Authenticate"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /**
-             * @description Validation not found, or not owned by the account (`not_found`).
+             * @description Validation missing or foreign to the active organization (`not_found`).
              * @example {
              *       "errors": [
              *         {
@@ -10634,31 +11585,69 @@ export interface operations {
                      *         }
                      *       ],
                      *       "meta": {
-                     *         "version": "1.193.0",
+                     *         "version": "1.422.0",
                      *         "api_version": "v1",
-                     *         "request_id": "f70302b0d3c2"
+                     *         "request_id": "f70302b0d3c2f70302b0d3c2",
+                     *         "datetime": {
+                     *           "timezone": "UTC",
+                     *           "format": "ISO 8601"
+                     *         }
                      *       }
                      *     }
                      */
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description The validation is still in progress (`queued` or `processing`) and cannot be purged yet (`purge_validation_in_progress`, with the status in `meta.status`). */
+            /**
+             * @description The validation is still in progress (`queued` or `processing`) and cannot be purged yet (`purge_validation_in_progress`, with the status in `meta.status`).
+             * @example {
+             *       "errors": [
+             *         {
+             *           "detail": "The validation is still in progress (status processing)."
+             *         }
+             *       ]
+             *     }
+             */
             409: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
+                    /**
+                     * @example {
+                     *       "errors": [
+                     *         {
+                     *           "status": "409",
+                     *           "code": "purge_validation_in_progress",
+                     *           "detail": "La validación sigue en curso (estado processing)."
+                     *         }
+                     *       ],
+                     *       "meta": {
+                     *         "version": "1.422.0",
+                     *         "api_version": "v1",
+                     *         "request_id": "a1b2c3d4e5f66f5e4d3c2b1a",
+                     *         "datetime": {
+                     *           "timezone": "UTC",
+                     *           "format": "ISO 8601"
+                     *         },
+                     *         "status": "processing"
+                     *       }
+                     *     }
+                     */
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
             410: components["responses"]["ValidationPurged"];
+            415: components["responses"]["UnsupportedMediaType"];
             /**
-             * @description Invalid UUID in path (`invalid_uuid`).
+             * @description Invalid UUID v4 in the path: `validation_error` summary with the `invalid_uuid` field error.
              * @example {
              *       "errors": [
              *         {
              *           "detail": "Some data needs fixing."
+             *         },
+             *         {
+             *           "detail": "The field 'id' must be a valid UUID v4."
              *         }
              *       ]
              *     }
@@ -10675,12 +11664,24 @@ export interface operations {
                      *           "status": "422",
                      *           "code": "validation_error",
                      *           "detail": "Hay datos por corregir."
+                     *         },
+                     *         {
+                     *           "status": "422",
+                     *           "code": "invalid_uuid",
+                     *           "detail": "El campo 'id' debe ser un UUID v4 válido.",
+                     *           "source": {
+                     *             "pointer": "/data/attributes/id"
+                     *           }
                      *         }
                      *       ],
                      *       "meta": {
-                     *         "version": "1.193.0",
+                     *         "version": "1.422.0",
                      *         "api_version": "v1",
-                     *         "request_id": "a517ed1548be"
+                     *         "request_id": "a1b2c3d4e5f66f5e4d3c2b1a",
+                     *         "datetime": {
+                     *           "timezone": "UTC",
+                     *           "format": "ISO 8601"
+                     *         }
                      *       }
                      *     }
                      */
@@ -10688,6 +11689,7 @@ export interface operations {
                 };
             };
             429: components["responses"]["RateLimited"];
+            503: components["responses"]["Maintenance"];
         };
     };
     executeValidationPurge: {
@@ -10695,7 +11697,10 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description Validation UUID. */
+                /**
+                 * @description UUID v4 identifier of the validation.
+                 * @example 3fa85f64-5717-4562-b3fc-2c963f66afa6
+                 */
                 id: components["parameters"]["ValidationId"];
             };
             cookie?: never;
@@ -10730,9 +11735,19 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
-            403: components["responses"]["Forbidden"];
+            /** @description Insufficient permission (`permission_denied`), unverified email (`email_verification_required`), or a read-only pass presented on a write (`view_as_read_only`, `view_as_session_only`). */
+            403: {
+                headers: {
+                    /** @description Only when the request authenticated with an API key or token and the permission is missing; the missing permission also travels in `meta.required_permission`. */
+                    "WWW-Authenticate"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /**
-             * @description Validation not found, or not owned by the account (`not_found`).
+             * @description Validation missing or foreign to the active organization (`not_found`).
              * @example {
              *       "errors": [
              *         {
@@ -10756,9 +11771,13 @@ export interface operations {
                      *         }
                      *       ],
                      *       "meta": {
-                     *         "version": "1.193.0",
+                     *         "version": "1.422.0",
                      *         "api_version": "v1",
-                     *         "request_id": "f05fc430294a"
+                     *         "request_id": "f05fc430294af05fc430294a",
+                     *         "datetime": {
+                     *           "timezone": "UTC",
+                     *           "format": "ISO 8601"
+                     *         }
                      *       }
                      *     }
                      */
@@ -10776,41 +11795,27 @@ export interface operations {
             };
             410: components["responses"]["ValidationPurged"];
             413: components["responses"]["PayloadTooLarge"];
+            415: components["responses"]["UnsupportedMediaType"];
             /**
-             * @description The token is not valid. Possible codes: `confirmation_token_missing`, `confirmation_token_malformed`, `confirmation_token_signature_invalid`, `confirmation_token_expired`, `confirmation_token_operation_mismatch`, and `purge_token_mismatch` (the token belongs to another validation or another account). Invalid UUID in path (`invalid_uuid`).
-             * @example {
-             *       "errors": [
-             *         {
-             *           "detail": "Some data needs fixing."
-             *         }
-             *       ]
-             *     }
+             * @description Token: `confirmation_token_missing`,
+             *     `confirmation_token_malformed`,
+             *     `confirmation_token_signature_invalid`,
+             *     `confirmation_token_expired`,
+             *     `confirmation_token_operation_mismatch`, or
+             *     `purge_token_mismatch` (another validation or person).
+             *
+             *     Invalid UUID v4 in the path: `invalid_uuid`.
              */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    /**
-                     * @example {
-                     *       "errors": [
-                     *         {
-                     *           "status": "422",
-                     *           "code": "validation_error",
-                     *           "detail": "Hay datos por corregir."
-                     *         }
-                     *       ],
-                     *       "meta": {
-                     *         "version": "1.193.0",
-                     *         "api_version": "v1",
-                     *         "request_id": "a6757ecfe1ad"
-                     *       }
-                     *     }
-                     */
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
             429: components["responses"]["RateLimited"];
+            503: components["responses"]["Maintenance"];
         };
     };
     listBanks: {
@@ -10834,7 +11839,7 @@ export interface operations {
             /** @description Full catalog of participant institutions in the SPEI system. */
             200: {
                 headers: {
-                    /** @description Strong fingerprint of the catalog contents: it does not change while the banks and their aliases are the same. Pass as `If-None-Match` on subsequent requests. An intermediary may return it as weak (`W/"…"`) or with the `-gzip` suffix when compressing; both forms still yield `304`. */
+                    /** @description Strong fingerprint of the catalog contents: it does not change while the banks and their aliases are the same. Pass as `If-None-Match` on subsequent requests; the comparison accepts equivalent signatures. */
                     ETag?: string;
                     /** @description Client cache TTL (1 h). */
                     "Cache-Control"?: string;
@@ -10856,6 +11861,7 @@ export interface operations {
                 content?: never;
             };
             429: components["responses"]["RateLimited"];
+            503: components["responses"]["Maintenance"];
         };
     };
     lookupBin: {
@@ -10864,7 +11870,7 @@ export interface operations {
             header?: never;
             path: {
                 /**
-                 * @description BIN or card number (6 to 16 digits). Only the leading 6-8 are used.
+                 * @description BIN or card number, 6 to 16 digits. Only the leading 6 to 8 are used; the rest should not be sent.
                  * @example 45320151
                  */
                 bin: string;
@@ -10883,11 +11889,13 @@ export interface operations {
                 };
             };
             /**
-             * @description The resource does not exist or is not visible to the client
+             * @description The BIN is not in the card catalog (code `bin_not_found`).
              * @example {
              *       "errors": [
              *         {
-             *           "detail": "We could not find that BIN in the card directory."
+             *           "detail": "We could not find that BIN in the card directory.",
+             *           "hint": "Check the first 6 to 8 digits of the card.",
+             *           "docs_url": "https://docs.example.local/en/concepts/errors-taxonomy#bin_not_found"
              *         }
              *       ]
              *     }
@@ -10903,20 +11911,26 @@ export interface operations {
                      *         {
                      *           "status": "404",
                      *           "code": "bin_not_found",
-                     *           "detail": "No encontramos ese BIN en el directorio de tarjetas."
+                     *           "detail": "No encontramos ese BIN en el directorio de tarjetas.",
+                     *           "hint": "Revisa los primeros 6 a 8 dígitos de la tarjeta.",
+                     *           "docs_url": "https://docs.example.local/es/concepts/errors-taxonomy#bin_not_found"
                      *         }
                      *       ],
                      *       "meta": {
                      *         "version": "1.193.0",
                      *         "api_version": "v1",
-                     *         "request_id": "aa6188c6b8ba"
+                     *         "request_id": "aa6188c6b8ba9c0d1e2f3a4b",
+                     *         "datetime": {
+                     *           "timezone": "UTC",
+                     *           "format": "ISO 8601"
+                     *         }
                      *       }
                      *     }
                      */
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description Request validation failed. */
+            /** @description The BIN does not have 6 to 16 digits (code `bin_invalid`). */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -10926,6 +11940,7 @@ export interface operations {
                 };
             };
             429: components["responses"]["RateLimited"];
+            503: components["responses"]["Maintenance"];
         };
     };
     getSpeiCalendar: {
@@ -10943,10 +11958,10 @@ export interface operations {
             };
             path: {
                 /**
-                 * @description Calendar year, four digits.
+                 * @description Calendar year, with four digits, for example `2026`.
                  * @example 2026
                  */
-                year: number;
+                year: string;
             };
             cookie?: never;
         };
@@ -10955,7 +11970,7 @@ export interface operations {
             /** @description SPEI non-business-day calendar of the year, with its source. */
             200: {
                 headers: {
-                    /** @description Fingerprint of the current calendar. Pass as `If-None-Match` on subsequent requests. */
+                    /** @description Strong fingerprint of the current calendar: it does not change while the calendar and the available years are the same. Pass as `If-None-Match` on subsequent requests; the weak variant (`W/"…"`), a list, `*`, and the `-gzip` suffix also match. */
                     ETag?: string;
                     /** @description Client cache TTL (1 h). */
                     "Cache-Control"?: string;
@@ -10990,7 +12005,12 @@ export interface operations {
              *       ],
              *       "meta": {
              *         "version": "1.63.0",
+             *         "api_version": "v1",
              *         "request_id": "c1d2e3f4a5b66b5a4f3e2d1c",
+             *         "datetime": {
+             *           "timezone": "UTC",
+             *           "format": "ISO 8601"
+             *         },
              *         "covered_years": [
              *           2024,
              *           2025,
@@ -11018,7 +12038,12 @@ export interface operations {
                      *       ],
                      *       "meta": {
                      *         "version": "1.63.0",
+                     *         "api_version": "v1",
                      *         "request_id": "c1d2e3f4a5b66b5a4f3e2d1c",
+                     *         "datetime": {
+                     *           "timezone": "UTC",
+                     *           "format": "ISO 8601"
+                     *         },
                      *         "covered_years": [
                      *           2024,
                      *           2025,
@@ -11066,7 +12091,12 @@ export interface operations {
                      *       ],
                      *       "meta": {
                      *         "version": "1.63.0",
-                     *         "request_id": "d2e3f4a5b6c77c6b5a4f3e2d"
+                     *         "api_version": "v1",
+                     *         "request_id": "d2e3f4a5b6c77c6b5a4f3e2d",
+                     *         "datetime": {
+                     *           "timezone": "UTC",
+                     *           "format": "ISO 8601"
+                     *         }
                      *       }
                      *     }
                      */
@@ -11074,6 +12104,7 @@ export interface operations {
                 };
             };
             429: components["responses"]["RateLimited"];
+            503: components["responses"]["Maintenance"];
         };
     };
     exportBeneficiaries: {
@@ -12259,22 +13290,22 @@ export interface operations {
         parameters: {
             query?: {
                 /**
-                 * @description Requested file format for the download. Accepted: `csv` (default) or `xlsx`.
+                 * @description Filter — File format: `xlsx` for XLSX; any other value, including `csv` (default), downloads CSV.
                  * @example csv
                  */
                 format?: "csv" | "xlsx";
                 /**
-                 * @description Row cap for the download. It only serves to LOWER the default cap of 100,000: a larger value is ignored.
+                 * @description Filter — Row cap for the download, up to `100000`. It only lowers the cap: a larger value, one below `1`, or a non-numeric one is ignored and `100000` stands.
                  * @example 500
                  */
                 limit?: number;
                 /**
-                 * @description Start date (YYYY-MM-DD) of the range to export, in the authenticated user's time zone.
+                 * @description Filter — First day of the range, in the profile time zone. The only accepted format is `YYYY-MM-DD`.
                  * @example 2026-05-01
                  */
                 from?: string;
                 /**
-                 * @description End date (YYYY-MM-DD) of the range to export, in the authenticated user's time zone, full day included.
+                 * @description Filter — Last day of the range, in the profile time zone, full day included. The only accepted format is `YYYY-MM-DD`.
                  * @example 2026-05-17
                  */
                 to?: string;
@@ -12285,10 +13316,17 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description CSV file (with UTF-8 BOM) or XLSX based on `format`. */
+            /** @description CSV file (with UTF-8 BOM) or XLSX file with the API key request log, based on `format`. The CSV carries document data rows and a blank row before the header; the XLSX starts at the header. */
             200: {
                 headers: {
+                    /** @description Downloaded file name, with the download date and the extension based on `format`. */
                     "Content-Disposition"?: string;
+                    /** @description The response is not stored in cache. */
+                    "Cache-Control"?: string;
+                    /** @description Fallback for older clients: the response is not stored in cache. */
+                    Pragma?: string;
+                    /** @description The response expires immediately; it is not stored in cache. */
+                    Expires?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -12297,6 +13335,7 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
             /**
              * @description `validation_error`: `format` arrived as an array instead of a string.
              * @example {
@@ -12332,6 +13371,7 @@ export interface operations {
                 };
             };
             429: components["responses"]["RateLimited"];
+            503: components["responses"]["Maintenance"];
         };
     };
     getApiUsage: {
@@ -12343,9 +13383,11 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Usage statistics */
+            /** @description API usage for the authenticated account. No `id`: it is not a record. */
             200: {
                 headers: {
+                    /** @description The response is not stored in cache. */
+                    "Cache-Control"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -12355,19 +13397,21 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
             429: components["responses"]["RateLimited"];
+            503: components["responses"]["Maintenance"];
         };
     };
     listApiRequests: {
         parameters: {
             query?: {
                 /**
-                 * @description Page (default 1).
+                 * @description Filter — Requested page, starting at `1`; the default is `1`. A lower value is clamped to `1`, one above `1000000` to `1000000`, and a non-numeric one uses the default, with no error.
                  * @example 1
                  */
                 page?: number;
                 /**
-                 * @description Rows per page (default 25; 100 maximum).
+                 * @description Filter — Number of rows per page, from `1` to `100`; the default is `25`. A value outside the range is clamped to the nearest limit and a non-numeric one uses the default, with no error.
                  * @example 25
                  */
                 per_page?: number;
@@ -12378,9 +13422,11 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Page of the user's API key requests, with `meta.pagination`. */
+            /** @description Page of the account's API key requests, with `meta.pagination`. */
             200: {
                 headers: {
+                    /** @description The response is not stored in cache. */
+                    "Cache-Control"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -12388,14 +13434,16 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
             429: components["responses"]["RateLimited"];
+            503: components["responses"]["Maintenance"];
         };
     };
     getDashboardSummary: {
         parameters: {
             query?: {
                 /**
-                 * @description Filter — Maximum number of recent validations to return. From `1` to `10`; the default is `5`.
+                 * @description Filter — Maximum number of recent validations. From `1` to `10`; the default is `5`. A value outside the range is clamped to the nearest limit and a non-numeric or empty one counts as `1`, without an error.
                  * @example 5
                  */
                 limit?: number;
@@ -12406,25 +13454,81 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Dashboard summary for the authenticated user. */
+            /** @description Dashboard summary for the active organization. No `id`: it is not a record. */
             200: {
                 headers: {
-                    /** @description Date when this operation was marked as deprecated (11 November 2026, RFC 8594). Spanish field names stop being accepted on 1 March 2027 (see the `Sunset` header). */
+                    /** @description Date when the Spanish field names were deprecated (11 November 2026, RFC 8594); the operation is not deprecated. Those names stop being accepted on 1 March 2027 (see the `Sunset` header). */
                     Deprecation?: string;
                     /** @description Date when Spanish field names stop being accepted (1 March 2027). */
                     Sunset?: string;
                     /** @description Migration guide to English field names. */
                     Link?: string;
+                    /** @description Short private caching of the response, with background revalidation for the same period. */
+                    "Cache-Control"?: string;
+                    /** @description Headers the cached response depends on. */
+                    Vary?: string;
                     [name: string]: unknown;
                 };
                 content: {
+                    /**
+                     * @example {
+                     *       "data": {
+                     *         "type": "dashboard_summary",
+                     *         "attributes": {
+                     *           "total_validations": 1284,
+                     *           "monthly_validations": 96,
+                     *           "pending_month": 3,
+                     *           "valid_validations": 1160,
+                     *           "avg_ticket": 4302.32,
+                     *           "success_rate_percent": 90.3,
+                     *           "beneficiaries_count": 12,
+                     *           "onboarding_milestones_completed": 3
+                     *         },
+                     *         "relationships": {
+                     *           "recent_validations": {
+                     *             "data": [
+                     *               {
+                     *                 "type": "dashboard_validation",
+                     *                 "id": "a1b2c3d4-e5f6-4890-abcd-ef0123456789",
+                     *                 "attributes": {
+                     *                   "bank_name": "BBVA MEXICO",
+                     *                   "bank_code": "40012",
+                     *                   "beneficiary_label": "Proveedor Norte",
+                     *                   "amount": 15000.5,
+                     *                   "tracking_key": "MXBA20250315001234",
+                     *                   "referencia_numerica": "1234567",
+                     *                   "numeric_reference": "1234567",
+                     *                   "beneficiary_account": "012180004412345678",
+                     *                   "status": "valid",
+                     *                   "banxico_status": "valid",
+                     *                   "validation_type": "direct",
+                     *                   "created_at": "2026-12-22T16:00:00Z"
+                     *                 }
+                     *               }
+                     *             ]
+                     *           }
+                     *         }
+                     *       },
+                     *       "meta": {
+                     *         "version": "1.418.0",
+                     *         "api_version": "v1",
+                     *         "request_id": "a1b2c3d4e5f66f5e4d3c2b1a",
+                     *         "datetime": {
+                     *           "timezone": "UTC",
+                     *           "format": "ISO 8601"
+                     *         }
+                     *       }
+                     *     }
+                     */
                     "application/json": components["schemas"]["SuccessEnvelope"] & {
                         data?: components["schemas"]["DashboardSummary"];
                     };
                 };
             };
             401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
             429: components["responses"]["RateLimited"];
+            503: components["responses"]["Maintenance"];
         };
     };
     getMyRetryPolicy: {
@@ -12466,7 +13570,9 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
             429: components["responses"]["RateLimited"];
+            503: components["responses"]["Maintenance"];
         };
     };
     updateMyRetryPolicy: {
@@ -12522,12 +13628,12 @@ export interface operations {
                         data?: {
                             /** @example retry_policy */
                             type?: string;
-                            attributes?: components["schemas"]["RetryPolicy"];
+                            attributes?: components["schemas"]["SavedRetryPolicy"];
                         };
                     };
                 };
             };
-            /** @description The request body is empty or is not valid JSON. */
+            /** @description The body is empty or is not valid JSON (`body_empty`, `invalid_json`), or the idempotency key format is not valid (`invalid_idempotency_key`). */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -12537,8 +13643,11 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            409: components["responses"]["IdempotencyKeyInProgress"];
             413: components["responses"]["PayloadTooLarge"];
-            /** @description Retry policy is invalid (`retry_policy_invalid`). Causes: `enabled` missing or not boolean; `max_retries` outside `[1, max_retries_cap]`; `interval_seconds` outside `[min_interval_seconds, max_interval_seconds]`; `outcomes` empty when `enabled=true`; outcome outside the allowlist (`eligible_outcomes` from the global retry configuration). */
+            415: components["responses"]["UnsupportedMediaType"];
+            /** @description Retry policy is invalid (`retry_policy_invalid`). Causes: `enabled` missing or not boolean; `max_retries` outside `[1, max_retries_cap]`; `interval_seconds` outside `[min_interval_seconds, max_interval_seconds]`; `outcomes` empty when `enabled=true`; outcome outside `eligible_outcomes`, or the idempotency key was already used with another body (`idempotency_key_reused`). The second `errors[]` entry, only for `retry_policy_invalid`, repeats that code with `source.pointer` to the rejected field. */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -12548,6 +13657,7 @@ export interface operations {
                 };
             };
             429: components["responses"]["RateLimited"];
+            503: components["responses"]["Maintenance"];
         };
     };
     banxicoPublicStatus: {
@@ -12562,7 +13672,7 @@ export interface operations {
             /** @description Current Banxico validation service status. */
             200: {
                 headers: {
-                    /** @description Public-view cache TTL (configurable; defaults to 60 s). */
+                    /** @description 60-second cache. */
                     "Cache-Control"?: string;
                     /** @description Origin-based variation marker (CORS). */
                     Vary?: string;
@@ -12573,19 +13683,21 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
             429: components["responses"]["RateLimited"];
+            503: components["responses"]["MaintenanceOrOAuthUnavailable"];
         };
     };
     banxicoPublicTimeseries: {
         parameters: {
             query?: {
                 /**
-                 * @description Filter — Series to return. With `probe_latency`, each point is the average latency in milliseconds; with `verdict`, the bucket's Banxico verdict (its most recent), encoded as `0`, `1`, or `2`.
+                 * @description Filter — Series to return — `probe_latency`: Average probe latency, in milliseconds; `verdict`: Code of the bucket's latest check (`2` up, `1` degraded, `0` down or unknown).
                  * @example probe_latency
                  */
                 metric?: "probe_latency" | "verdict";
                 /**
-                 * @description Filter — Window the series covers: `1h`, `8h`, `12h`, `24h` and `7d`. `1h` buckets by minute; the rest bucket by hour.
+                 * @description Filter — Series window — `1h`: One-minute buckets; `8h`, `12h`, `24h`, and `7d`: One-hour buckets.
                  * @example 24h
                  */
                 window?: "1h" | "8h" | "12h" | "24h" | "7d";
@@ -12596,12 +13708,12 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Time-series data points. */
+            /** @description Requested series, with its points per bucket. */
             200: {
                 headers: {
-                    /** @description Public-view cache TTL (configurable; defaults to 60 s). */
+                    /** @description Client cache time, in seconds; 60 by default and configurable. */
                     "Cache-Control"?: string;
-                    /** @description Origin-based variation (CORS). */
+                    /** @description The response varies with the request `Origin`. */
                     Vary?: string;
                     [name: string]: unknown;
                 };
@@ -12610,7 +13722,9 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
             429: components["responses"]["RateLimited"];
+            503: components["responses"]["MaintenanceOrOAuthUnavailable"];
         };
     };
     listWebhooks: {
@@ -13488,7 +14602,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Active and public plans with active prices and features embedded. */
+            /** @description Active and public plans, with their active prices and features. */
             200: {
                 headers: {
                     /** @description Public cache directive: `public, max-age=300`. */
@@ -13500,6 +14614,7 @@ export interface operations {
                 };
             };
             429: components["responses"]["RateLimited"];
+            503: components["responses"]["Maintenance"];
         };
     };
     getPublicPlanComparison: {
@@ -13523,6 +14638,7 @@ export interface operations {
                 };
             };
             429: components["responses"]["RateLimited"];
+            503: components["responses"]["Maintenance"];
         };
     };
     getUsageSummary: {
@@ -13534,17 +14650,27 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Snapshot of the current month's quota, with the percentage consumed and the alert tone. */
+            /** @description Validation quota of the account in the current cycle. No `id`: it is not a record. */
             200: {
                 headers: {
+                    /** @description The response is not stored in cache. */
+                    "Cache-Control"?: string;
+                    /** @description The response is not stored in cache. */
+                    Pragma?: string;
+                    /** @description Headers the response depends on. */
+                    Vary?: string;
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": components["schemas"]["SuccessEnvelope"] & {
                         data?: {
-                            /** @enum {string} */
-                            type?: "usage_summary";
-                            attributes?: components["schemas"]["UsageSummary"];
+                            /**
+                             * @description JSON:API resource type. Always `usage_summary`.
+                             * @example usage_summary
+                             * @enum {string}
+                             */
+                            type: "usage_summary";
+                            attributes: components["schemas"]["UsageSummary"];
                         };
                     };
                 };
@@ -13552,13 +14678,14 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             429: components["responses"]["RateLimited"];
+            503: components["responses"]["Maintenance"];
         };
     };
     getUsageHistory: {
         parameters: {
             query?: {
                 /**
-                 * @description Number of months to include in the history (counting back from the moment of the query).
+                 * @description Filter — Number of months with a record to return, most recent first. A value outside `1`–`24` is adjusted to the nearest limit and a non-numeric one counts as `1`, with no error.
                  * @example 6
                  */
                 months?: number;
@@ -13569,25 +14696,61 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Monthly usage history ordered from most to least recent. */
+            /** @description Validation usage per quota period, most recent first. No `id`: it is not a record. */
             200: {
                 headers: {
+                    /** @description The response is not stored in cache. */
+                    "Cache-Control"?: string;
                     [name: string]: unknown;
                 };
                 content: {
+                    /**
+                     * @example {
+                     *       "data": {
+                     *         "type": "usage_history",
+                     *         "attributes": {
+                     *           "months": 6,
+                     *           "history": [
+                     *             {
+                     *               "period": "2026-12",
+                     *               "used": 420,
+                     *               "limit_at_time": 1000,
+                     *               "limit_is_current_snapshot": true
+                     *             },
+                     *             {
+                     *               "period": "2026-11",
+                     *               "used": 380,
+                     *               "limit_at_time": 1000,
+                     *               "limit_is_current_snapshot": true
+                     *             }
+                     *           ]
+                     *         }
+                     *       },
+                     *       "meta": {
+                     *         "version": "1.418.0",
+                     *         "api_version": "v1",
+                     *         "request_id": "b1c2d3e4f5a66a5b4c3d2e1f",
+                     *         "datetime": {
+                     *           "timezone": "UTC",
+                     *           "format": "ISO 8601"
+                     *         }
+                     *       }
+                     *     }
+                     */
                     "application/json": components["schemas"]["SuccessEnvelope"] & components["schemas"]["GetUsageHistoryAttributes"];
                 };
             };
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             429: components["responses"]["RateLimited"];
+            503: components["responses"]["Maintenance"];
         };
     };
     getUsageBreakdown: {
         parameters: {
             query?: {
                 /**
-                 * @description Period to break down. Accepts `current` for the running month or a `YYYY-MM` string for a specific month.
+                 * @description Filter — Month to break down: `current` for the current month in `America/Mexico_City`, or `YYYY-MM` for a specific month. Any other format responds with HTTP status `400` (`invalid_period`).
                  * @example current
                  */
                 period?: string;
@@ -13598,12 +14761,45 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Consumption counts by operation type for the requested period. */
+            /** @description Usage by billable operation in the indicated month. No `id`: it is not a record. */
             200: {
                 headers: {
+                    /** @description The response is not stored in cache. */
+                    "Cache-Control"?: string;
                     [name: string]: unknown;
                 };
                 content: {
+                    /**
+                     * @example {
+                     *       "data": {
+                     *         "type": "usage_breakdown",
+                     *         "attributes": {
+                     *           "period": "2026-12",
+                     *           "operations": [
+                     *             {
+                     *               "operation": "sms_2fa",
+                     *               "used": 12,
+                     *               "limit": 1000
+                     *             },
+                     *             {
+                     *               "operation": "validation",
+                     *               "used": 420,
+                     *               "limit": 1000
+                     *             }
+                     *           ]
+                     *         }
+                     *       },
+                     *       "meta": {
+                     *         "version": "1.418.0",
+                     *         "api_version": "v1",
+                     *         "request_id": "c2d3e4f5a6b77b6a5c4d3e2f",
+                     *         "datetime": {
+                     *           "timezone": "UTC",
+                     *           "format": "ISO 8601"
+                     *         }
+                     *       }
+                     *     }
+                     */
                     "application/json": components["schemas"]["SuccessEnvelope"] & components["schemas"]["GetUsageBreakdownAttributes"];
                 };
             };
@@ -13632,9 +14828,13 @@ export interface operations {
                      *         }
                      *       ],
                      *       "meta": {
-                     *         "version": "1.193.0",
+                     *         "version": "1.418.0",
                      *         "api_version": "v1",
-                     *         "request_id": "a3aaef6b1a33"
+                     *         "request_id": "a3aaef6b1a33c3b2a1908f7e",
+                     *         "datetime": {
+                     *           "timezone": "UTC",
+                     *           "format": "ISO 8601"
+                     *         }
                      *       }
                      *     }
                      */
@@ -13644,6 +14844,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             429: components["responses"]["RateLimited"];
+            503: components["responses"]["Maintenance"];
         };
     };
     getUsageLimits: {
@@ -13655,25 +14856,67 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Static rate limit configuration by context. */
+            /** @description Rate limits in effect for the account, by context. No `id`: it is not a record. */
             200: {
                 headers: {
+                    /** @description The response is not stored in cache. */
+                    "Cache-Control"?: string;
                     [name: string]: unknown;
                 };
                 content: {
+                    /**
+                     * @example {
+                     *       "data": {
+                     *         "type": "usage_limits",
+                     *         "attributes": {
+                     *           "rate_limits": {
+                     *             "api": {
+                     *               "key_per_minute": 240,
+                     *               "credential_per_minute": 120,
+                     *               "ip_per_minute": 80,
+                     *               "ip_ceiling_per_minute": 1200
+                     *             },
+                     *             "webhooks": {
+                     *               "host_per_minute": 60,
+                     *               "host_global_per_minute": 600
+                     *             },
+                     *             "login": {
+                     *               "ip_per_minute": 5,
+                     *               "ip_per_hour": 20,
+                     *               "email_per_minute": 5,
+                     *               "email_per_hour": 15
+                     *             }
+                     *           },
+                     *           "notes": [
+                     *             "Los límites de tasa protegen la plataforma contra abuso y son independientes de tu cuota mensual."
+                     *           ]
+                     *         }
+                     *       },
+                     *       "meta": {
+                     *         "version": "1.418.0",
+                     *         "api_version": "v1",
+                     *         "request_id": "d3e4f5a6b7c88c7b6a5d4e3f",
+                     *         "datetime": {
+                     *           "timezone": "UTC",
+                     *           "format": "ISO 8601"
+                     *         }
+                     *       }
+                     *     }
+                     */
                     "application/json": components["schemas"]["SuccessEnvelope"] & components["schemas"]["GetUsageLimitsAttributes"];
                 };
             };
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             429: components["responses"]["RateLimited"];
+            503: components["responses"]["Maintenance"];
         };
     };
     getUsageHeatmap: {
         parameters: {
             query?: {
                 /**
-                 * @description Number of days to include in the heatmap.
+                 * @description Filter — Number of days in the window, counting back from the moment of the query. A value outside `1`–`90` is adjusted to the nearest limit and a non-numeric one counts as `1`, with no error.
                  * @example 30
                  */
                 days?: number;
@@ -13684,18 +14927,53 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Heatmap data grouped by day and hour, with the number of records in each interval. */
+            /** @description Validations grouped by day of week and hour in the profile time zone. No `id`: it is not a record. */
             200: {
                 headers: {
+                    /** @description The response is not stored in cache. */
+                    "Cache-Control"?: string;
                     [name: string]: unknown;
                 };
                 content: {
+                    /**
+                     * @example {
+                     *       "data": {
+                     *         "type": "usage_heatmap",
+                     *         "attributes": {
+                     *           "days": 30,
+                     *           "buckets": [
+                     *             {
+                     *               "day_of_week": 1,
+                     *               "hour_of_day": 9,
+                     *               "count": 48
+                     *             },
+                     *             {
+                     *               "day_of_week": 1,
+                     *               "hour_of_day": 10,
+                     *               "count": 35
+                     *             }
+                     *           ],
+                     *           "max_count": 48
+                     *         }
+                     *       },
+                     *       "meta": {
+                     *         "version": "1.418.0",
+                     *         "api_version": "v1",
+                     *         "request_id": "e4f5a6b7c8d99d8c7b6a5e4f",
+                     *         "datetime": {
+                     *           "timezone": "UTC",
+                     *           "format": "ISO 8601"
+                     *         }
+                     *       }
+                     *     }
+                     */
                     "application/json": components["schemas"]["GetUsageHeatmapResponse"];
                 };
             };
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             429: components["responses"]["RateLimited"];
+            503: components["responses"]["Maintenance"];
         };
     };
     getUserInsightsOverview: {
@@ -13707,16 +14985,52 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description User-scoped KPIs and Banxico verdict distribution for the last 7 days. */
+            /** @description Metrics for the active organization and Banxico verdict distribution for the last 7 days. No `id`: it is not a record. */
             200: {
                 headers: {
+                    /** @description Short private caching of the response, with background revalidation for the same period. */
+                    "Cache-Control"?: string;
+                    /** @description Headers the cached response depends on. */
+                    Vary?: string;
                     [name: string]: unknown;
                 };
                 content: {
+                    /**
+                     * @example {
+                     *       "data": {
+                     *         "type": "insights_overview",
+                     *         "attributes": {
+                     *           "total": 1240,
+                     *           "today": 37,
+                     *           "yesterday": 42,
+                     *           "success_rate": 94.2,
+                     *           "avg_latency_ms": 810,
+                     *           "by_banxico_7d": {
+                     *             "valid": 210,
+                     *             "invalid": 8,
+                     *             "not_found": 3
+                     *           },
+                     *           "scope": "self"
+                     *         }
+                     *       },
+                     *       "meta": {
+                     *         "version": "1.418.0",
+                     *         "api_version": "v1",
+                     *         "request_id": "a1b2c3d4e5f66f5e4d3c2b1a",
+                     *         "datetime": {
+                     *           "timezone": "UTC",
+                     *           "format": "ISO 8601"
+                     *         }
+                     *       }
+                     *     }
+                     */
                     "application/json": components["schemas"]["SuccessEnvelope"] & {
                         data?: {
-                            /** @example insights_overview */
-                            type?: string;
+                            /**
+                             * @example insights_overview
+                             * @enum {string}
+                             */
+                            type?: "insights_overview";
                             attributes?: components["schemas"]["InsightsOverviewAttributes"];
                         };
                     };
@@ -13725,20 +15039,22 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             429: components["responses"]["RateLimited"];
+            503: components["responses"]["Maintenance"];
         };
     };
     getUserInsightsTrends: {
         parameters: {
             query?: {
                 /**
-                 * @description Filter — Time window covered by the series: `24h` (last 24 hours), `7d` (last 7 local days including today), `30d` (last 30 local days including today), or `90d` (last 13 local weeks including the current one). The window aligns to the viewer's local calendar.
-                 *
-                 *     The interval size scales with the window, so two queries over different windows are not comparable point by point.
+                 * @description Filter — Time window of the series: `24h` (last 24 hours), `7d`
+                 *     or `30d` (local days including today), or `90d` (last 13 local
+                 *     weeks including the current one). An unsupported value is treated
+                 *     as `7d`, without an error.
                  * @example 7d
                  */
                 range?: "24h" | "7d" | "30d" | "90d";
                 /**
-                 * @description Filter — Series to return. With `volume`, each point contains the validation count; with `latency`, the processing-time percentiles for validations that have that measurement.
+                 * @description Filter — Series to return. With `volume`, each point contains the validation count; with `latency`, the percentiles and the `avg` average of processing time, over validations with a measured time only. An unsupported value is treated as `volume`, without an error.
                  * @example volume
                  */
                 metric?: "volume" | "latency";
@@ -13749,16 +15065,54 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Time-series intervals for the requested range and metric. */
+            /** @description Time-series intervals with data for the requested range and metric. No `id`: it is not a record. */
             200: {
                 headers: {
+                    /** @description Short private caching of the response, with background revalidation for the same period. */
+                    "Cache-Control"?: string;
+                    /** @description Headers the cached response depends on. */
+                    Vary?: string;
                     [name: string]: unknown;
                 };
                 content: {
+                    /**
+                     * @example {
+                     *       "data": {
+                     *         "type": "insights_trends",
+                     *         "attributes": {
+                     *           "range": "7d",
+                     *           "metric": "volume",
+                     *           "scope": "self",
+                     *           "series": [
+                     *             {
+                     *               "bucket": "2026-12-22",
+                     *               "total": 37,
+                     *               "direct": 10,
+                     *               "ocr": 27,
+                     *               "valid": 35,
+                     *               "errored": 1
+                     *             }
+                     *           ]
+                     *         }
+                     *       },
+                     *       "meta": {
+                     *         "version": "1.418.0",
+                     *         "api_version": "v1",
+                     *         "request_id": "a1b2c3d4e5f66f5e4d3c2b1a",
+                     *         "datetime": {
+                     *           "timezone": "UTC",
+                     *           "format": "ISO 8601"
+                     *         }
+                     *       }
+                     *     }
+                     */
                     "application/json": components["schemas"]["SuccessEnvelope"] & {
                         data?: {
-                            /** @example insights_trends */
-                            type?: string;
+                            /**
+                             * @example insights_trends
+                             * @enum {string}
+                             */
+                            type?: "insights_trends";
                             attributes?: components["schemas"]["InsightsTrendsAttributes"];
                         };
                     };
@@ -13767,18 +15121,19 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             429: components["responses"]["RateLimited"];
+            503: components["responses"]["Maintenance"];
         };
     };
     getUserInsightsTopBanks: {
         parameters: {
             query?: {
                 /**
-                 * @description Filter — Sorting criterion. `volume` puts the banks with the most validations on top; `errors`, those with the highest error rate.
+                 * @description Filter — Sorting criterion. `volume` puts the banks with the most validations on top; `errors`, those with the highest error rate. An unsupported value is treated as `volume`, without an error.
                  * @example volume
                  */
                 metric?: "volume" | "errors";
                 /**
-                 * @description Filter — Maximum number of banks to return.
+                 * @description Filter — Maximum number of banks. From `1` to `50`; the default is `10`. A value outside the range is clamped to the nearest limit, and a non-numeric or empty one counts as `1`, without an error.
                  * @example 10
                  */
                 limit?: number;
@@ -13789,16 +15144,52 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description User's banks ordered by the requested metric over the last 30 days. */
+            /** @description Receiving banks ordered by the requested metric over the last 30 days. No `id`: it is not a record. */
             200: {
                 headers: {
+                    /** @description Short private caching of the response, with background revalidation for the same period. */
+                    "Cache-Control"?: string;
+                    /** @description Headers the cached response depends on. */
+                    Vary?: string;
                     [name: string]: unknown;
                 };
                 content: {
+                    /**
+                     * @example {
+                     *       "data": {
+                     *         "type": "insights_top_banks",
+                     *         "attributes": {
+                     *           "metric": "volume",
+                     *           "scope": "self",
+                     *           "banks": [
+                     *             {
+                     *               "bank_code": "40012",
+                     *               "bank_name": "BBVA MEXICO",
+                     *               "total": 180,
+                     *               "valid": 175,
+                     *               "error_rate": 2.78
+                     *             }
+                     *           ]
+                     *         }
+                     *       },
+                     *       "meta": {
+                     *         "version": "1.418.0",
+                     *         "api_version": "v1",
+                     *         "request_id": "a1b2c3d4e5f66f5e4d3c2b1a",
+                     *         "datetime": {
+                     *           "timezone": "UTC",
+                     *           "format": "ISO 8601"
+                     *         }
+                     *       }
+                     *     }
+                     */
                     "application/json": components["schemas"]["SuccessEnvelope"] & {
                         data?: {
-                            /** @example insights_top_banks */
-                            type?: string;
+                            /**
+                             * @example insights_top_banks
+                             * @enum {string}
+                             */
+                            type?: "insights_top_banks";
                             attributes?: components["schemas"]["InsightsTopBanksAttributes"];
                         };
                     };
@@ -13807,13 +15198,14 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             429: components["responses"]["RateLimited"];
+            503: components["responses"]["Maintenance"];
         };
     };
     getUserInsightsTopBeneficiaries: {
         parameters: {
             query?: {
                 /**
-                 * @description Filter — Maximum number of beneficiaries to return.
+                 * @description Filter — Maximum number of beneficiaries. From `1` to `50`; the default is `10`. A value outside the range is clamped to the nearest limit, and a non-numeric or empty one counts as `1`, without an error.
                  * @example 10
                  */
                 limit?: number;
@@ -13824,12 +15216,42 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Most frequent beneficiaries in the account's validations over the last 90 days. */
+            /** @description Most frequent beneficiaries in the active organization's validations over the last 90 days. No `id`: it is not a record. */
             200: {
                 headers: {
+                    /** @description Short private caching of the response, with background revalidation for the same period. */
+                    "Cache-Control"?: string;
+                    /** @description Headers the cached response depends on. */
+                    Vary?: string;
                     [name: string]: unknown;
                 };
                 content: {
+                    /**
+                     * @example {
+                     *       "data": {
+                     *         "type": "insights_top_beneficiaries",
+                     *         "attributes": {
+                     *           "beneficiaries": [
+                     *             {
+                     *               "label": "Proveedor Norte",
+                     *               "bank_name": "BBVA MEXICO",
+                     *               "account_last4": "5678",
+                     *               "count": 48
+                     *             }
+                     *           ]
+                     *         }
+                     *       },
+                     *       "meta": {
+                     *         "version": "1.418.0",
+                     *         "api_version": "v1",
+                     *         "request_id": "a1b2c3d4e5f66f5e4d3c2b1a",
+                     *         "datetime": {
+                     *           "timezone": "UTC",
+                     *           "format": "ISO 8601"
+                     *         }
+                     *       }
+                     *     }
+                     */
                     "application/json": components["schemas"]["SuccessEnvelope"] & {
                         data?: {
                             /** @enum {string} */
@@ -13842,18 +15264,24 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             429: components["responses"]["RateLimited"];
+            503: components["responses"]["Maintenance"];
         };
     };
     getFinanceSummary: {
         parameters: {
             query: {
                 /**
-                 * @description Month to query in `YYYY-MM` format. The month is cut in the time zone of whoever is querying.
+                 * @description Filter — Month to query, in `YYYY-MM` format, from `1970-01` to `2100-12`. The month is cut in the time zone of whoever is querying; with no saved zone, in the application's.
                  * @example 2026-04
                  */
                 month: string;
                 /**
-                 * @description Administrators only — UUID of the user to query.
+                 * @description Filter — Identifier of another account, 36 hexadecimal characters and hyphens.
+                 *     It is only accepted with `finance.reports.create` at platform scope; without it, the response is `403`
+                 *     `forbidden`.
+                 *
+                 *     Empty or equal to one's own is the same as not sending it. Figures are from that account's personal
+                 *     organization; the month is cut in the viewer's time zone.
                  * @example f47ac10b-58cc-4372-a567-0e02b2c3d479
                  */
                 user_id?: string;
@@ -13864,12 +15292,14 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Monthly KPI blob for the user, including comparison against the previous month. */
+            /** @description Indicators for the requested month, with the comparison against the previous month. `data` carries no `id`: only `type` and `attributes`. */
             200: {
                 headers: {
-                    /** @description Private cache directive with stale-while-revalidate. */
+                    /** @description Private cache of 60 seconds with `stale-while-revalidate` of 60 seconds. The value may vary by configuration and the header may be absent. */
                     "Cache-Control"?: string;
-                    /** @description Date when this operation was marked as deprecated (11 November 2026, RFC 8594). Spanish field names stop being accepted on 1 March 2027 (see the `Sunset` header). */
+                    /** @description Headers the cached response depends on. It only comes when `Cache-Control` comes. */
+                    Vary?: string;
+                    /** @description Date from which Spanish field names are deprecated (11 November 2026, RFC 8594). They stop being accepted on 1 March 2027 (see the `Sunset` header). */
                     Deprecation?: string;
                     /** @description Date when Spanish field names stop being accepted (1 March 2027). */
                     Sunset?: string;
@@ -13881,7 +15311,7 @@ export interface operations {
                     "application/json": components["schemas"]["FinanceSummaryResponse"];
                 };
             };
-            /** @description Invalid or missing `month` parameter */
+            /** @description `invalid_month`: `month` is missing, is not in `YYYY-MM` format, or is outside `1970-01` to `2100-12`. `invalid_user_id`: another account's `user_id` without the 36-character format. `user_id` is checked before `month`. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -13891,7 +15321,13 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
-            /** @description Insufficient permissions. Also `email_verification_required`: the account's email cannot receive mail and, until it is fixed or verified, only reading the profile, fixing the email, and logging out are allowed. */
+            /**
+             * @description `forbidden`: another account's `user_id` without `finance.reports.create` at platform scope.
+             *     `permission_denied`: the route permission is missing, or the `user_id` account does not exist.
+             *
+             *     `email_verification_required`: the account's email cannot receive mail.
+             *     `auth_method_denied`: the authentication method is not accepted on this operation.
+             */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -13901,23 +15337,62 @@ export interface operations {
                 };
             };
             429: components["responses"]["RateLimited"];
+            /**
+             * @description `internal_error`: unexpected service failure.
+             * @example {
+             *       "errors": [
+             *         {
+             *           "detail": "Something went wrong on our side."
+             *         }
+             *       ]
+             *     }
+             */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "errors": [
+                     *         {
+                     *           "status": "500",
+                     *           "code": "internal_error",
+                     *           "detail": "Algo falló de nuestro lado."
+                     *         }
+                     *       ],
+                     *       "meta": {
+                     *         "version": "1.422.5",
+                     *         "api_version": "v1",
+                     *         "request_id": "a7b8c9d0e1f2a3b4c5d6e7f8",
+                     *         "datetime": {
+                     *           "timezone": "UTC",
+                     *           "format": "ISO 8601"
+                     *         }
+                     *       }
+                     *     }
+                     */
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            503: components["responses"]["Maintenance"];
         };
     };
     getFinanceStatement: {
         parameters: {
             query: {
                 /**
-                 * @description Statement month in `YYYY-MM` format. The month is cut in the account owner's time zone. The times in the Date column are in that same time zone, written in the header.
+                 * @description Statement month in `YYYY-MM` format, between `1970-01` and `2100-12`. The month is cut in the account owner's time zone. The times in the Date column are in that same time zone, written in the header.
                  * @example 2026-04
                  */
                 month: string;
                 /**
-                 * @description Requested file format for the download. Accepted: `pdf`, `xlsx`, `csv` or `html`.
+                 * @description Requested format: `pdf` (default), `xlsx`, `csv` or `html`. Any other value is treated as `pdf`.
                  * @example pdf
                  */
                 format?: "pdf" | "xlsx" | "csv" | "html";
                 /**
-                 * @description Administrators only — UUID of the user to query.
+                 * @description Filter — UUID of another account to query. It only takes effect with `finance.reports.create` in platform scope; without that scope it responds `403`. Empty or equal to the caller's own is ignored.
                  * @example f47ac10b-58cc-4372-a567-0e02b2c3d479
                  */
                 user_id?: string;
@@ -13928,17 +15403,21 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Statement stream in the requested format. */
+            /** @description Statement in the requested format: PDF, XLSX or CSV download, or inline HTML. */
             200: {
                 headers: {
-                    /** @description Suggested filename for the download. */
+                    /** @description Suggested filename for the download (does not apply to inline HTML). */
                     "Content-Disposition"?: string;
                     /** @description Deterministic statement number for the period. The same user+month pair always yields the same statement number. */
                     "X-Finance-Folio"?: string;
-                    /** @description — */
+                    /** @description Prevents embedding the response in a frame. */
                     "X-Frame-Options"?: "DENY";
-                    /** @description Disables intermediary caching of the download (deterministic statement number, but sensitive content). */
+                    /** @description Disables intermediary caching of the download (does not apply to inline HTML). */
                     "Cache-Control"?: string;
+                    /** @description No caching on the CSV download (that format only). */
+                    Pragma?: string;
+                    /** @description Immediate expiry on the CSV download (that format only). */
+                    Expires?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -13948,7 +15427,7 @@ export interface operations {
                     "text/html": string;
                 };
             };
-            /** @description Invalid or missing `month` parameter, or a query parameter sent as an array (`invalid_month`, `invalid_user_id` or `invalid_param`) */
+            /** @description `invalid_month`: `month` is missing, is not in `YYYY-MM` format, or the month does not exist or is out of range. `invalid_user_id`: `user_id` is not in the expected format or is sent as an array. `invalid_param`: `format` is sent as an array. An array in `month` responds `invalid_month`. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -13958,7 +15437,7 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
-            /** @description Insufficient permissions. Also `email_verification_required`: the account's email cannot receive mail and, until it is fixed or verified, only reading the profile, fixing the email, and logging out are allowed. */
+            /** @description `permission_denied` without the permission in the scope or when the `user_id` account does not exist, `forbidden` when querying another account without platform scope, and `email_verification_required` when the account's email cannot receive mail. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -13968,7 +15447,7 @@ export interface operations {
                 };
             };
             429: components["responses"]["RateLimited"];
-            /** @description `pdf_render_failed`, `xlsx_render_failed` or `csv_stream_failed`: retry with another format. */
+            /** @description `pdf_render_failed`, `xlsx_render_failed` or `csv_stream_failed` when generating the file, or `internal_error` on an unexpected failure. Another format can be retried. */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -13977,28 +15456,29 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
+            503: components["responses"]["Maintenance"];
         };
     };
     getFinanceMonthly: {
         parameters: {
             query: {
                 /**
-                 * @description Month to report in `YYYY-MM` format. In the preview (`format=preview`) the month is cut in the time zone of whoever is querying; in the download, in the account owner's time zone. The times in the Date column are in that same time zone, written in the header.
+                 * @description Month to report in `YYYY-MM` format, between `1970-01` and `2100-12`. In the preview (`format=preview`) the month is cut in the time zone of whoever is querying; in the download, in the account owner's time zone. The times in the Date column are in that same time zone, written in the header.
                  * @example 2026-04
                  */
                 month: string;
                 /**
-                 * @description Requested file format for the download. Accepted: `csv`, `xlsx`, `pdf` or `preview`.
+                 * @description Requested format: `csv` (default), `xlsx`, `pdf` or `preview`. Any other value is treated as `csv`.
                  * @example csv
                  */
                 format?: "csv" | "xlsx" | "pdf" | "preview";
                 /**
-                 * @description Administrators only — UUID of the user to query.
+                 * @description Filter — UUID of another account to query. It only takes effect with `finance.reports.create` in platform scope; without that scope it responds `403`. Empty or equal to the caller's own is ignored.
                  * @example f47ac10b-58cc-4372-a567-0e02b2c3d479
                  */
                 user_id?: string;
                 /**
-                 * @description Trims the number of rows when the output is `csv` or `xlsx`. It does not affect the PDF, which carries its own 1000-row cap.
+                 * @description Filter — trims the `csv` and `xlsx` rows when it is 1–99999; otherwise the 100000-row cap applies. It does not affect `pdf` or `preview`.
                  * @example 500
                  */
                 limit?: number;
@@ -14009,13 +15489,19 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description CSV/XLSX/PDF stream, or JSON envelope in preview mode. */
+            /** @description CSV, XLSX or PDF file to download, or JSON envelope with the preview. */
             200: {
                 headers: {
                     /** @description Suggested filename (does not apply in preview mode). */
                     "Content-Disposition"?: string;
                     /** @description Disables intermediary caching of the download (does not apply to preview mode). */
                     "Cache-Control"?: string;
+                    /** @description No caching on the CSV or XLSX download (does not apply to the PDF or the preview). */
+                    Pragma?: string;
+                    /** @description Immediate expiry on the CSV or XLSX download (does not apply to the PDF or the preview). */
+                    Expires?: string;
+                    /** @description Prevents embedding the PDF in a frame (PDF download only). */
+                    "X-Frame-Options"?: "DENY";
                     [name: string]: unknown;
                 };
                 content: {
@@ -14025,7 +15511,7 @@ export interface operations {
                     "application/json": components["schemas"]["FinancePreviewResponse"];
                 };
             };
-            /** @description Invalid or missing `month` parameter, or a query parameter sent as an array (`invalid_month`, `invalid_user_id` or `invalid_param`) */
+            /** @description `invalid_month`: `month` is missing, is not in `YYYY-MM` format, or the month does not exist or is out of range. `invalid_user_id`: `user_id` is not in the expected format or is sent as an array. `invalid_param`: `format` is sent as an array. An array in `month` responds `invalid_month`; `limit` as an array is ignored. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -14035,7 +15521,7 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
-            /** @description Insufficient permissions. Also `email_verification_required`: the account's email cannot receive mail and, until it is fixed or verified, only reading the profile, fixing the email, and logging out are allowed. */
+            /** @description `permission_denied` without the permission in the scope or when the `user_id` account does not exist, `forbidden` when querying another account without platform scope, and `email_verification_required` when the account's email cannot receive mail. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -14045,62 +15531,38 @@ export interface operations {
                 };
             };
             429: components["responses"]["RateLimited"];
-            /**
-             * @description `pdf_render_failed`: the PDF could not be generated. Retry or request CSV or XLSX.
-             * @example {
-             *       "errors": [
-             *         {
-             *           "detail": "We couldn't generate the PDF. Try again."
-             *         }
-             *       ]
-             *     }
-             */
+            /** @description `pdf_render_failed` when generating the PDF, or `internal_error` on an unexpected failure. Another format can be retried. */
             500: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    /**
-                     * @example {
-                     *       "errors": [
-                     *         {
-                     *           "status": "500",
-                     *           "code": "pdf_render_failed",
-                     *           "detail": "No pudimos generar el PDF. Vuelve a intentarlo."
-                     *         }
-                     *       ],
-                     *       "meta": {
-                     *         "version": "1.193.0",
-                     *         "api_version": "v1",
-                     *         "request_id": "bee54a953a20"
-                     *       }
-                     *     }
-                     */
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
+            503: components["responses"]["Maintenance"];
         };
     };
     getFinanceCounterparties: {
         parameters: {
             query: {
                 /**
-                 * @description Month to report in `YYYY-MM` format. In the preview (`format=preview`) the month is cut in the time zone of whoever is querying; in the download, in the account owner's time zone. The times in the First and Last columns are in that same time zone, written in the header.
+                 * @description Month to report in `YYYY-MM` format, between `1970-01` and `2100-12`. In the preview (`format=preview`) the month is cut in the time zone of whoever is querying; in the download, in the account owner's time zone. The times in the First and Last columns are in that same time zone, written in the header.
                  * @example 2026-04
                  */
                 month: string;
                 /**
-                 * @description Requested file format for the download. Accepted: `csv`, `xlsx`, `pdf` or `preview`.
+                 * @description Requested format: `csv` (default), `xlsx`, `pdf` or `preview`. Any other value is treated as `csv`.
                  * @example csv
                  */
                 format?: "csv" | "xlsx" | "pdf" | "preview";
                 /**
-                 * @description Administrators only — UUID of the user to query.
+                 * @description Filter — UUID of another account to query. It only takes effect with `finance.reports.create` in platform scope; without that scope it responds `403`. Empty or equal to the caller's own is ignored.
                  * @example f47ac10b-58cc-4372-a567-0e02b2c3d479
                  */
                 user_id?: string;
                 /**
-                 * @description Trims the number of rows when the output is `csv` or `xlsx`. It does not affect the PDF, which carries its own 1000-row cap.
+                 * @description Filter — trims the `csv` and `xlsx` rows when it is 1–99999; otherwise the 100000-row cap applies. It does not affect `pdf` or `preview`.
                  * @example 500
                  */
                 limit?: number;
@@ -14111,13 +15573,19 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description CSV/XLSX/PDF stream, or JSON envelope in preview mode. */
+            /** @description CSV, XLSX or PDF file to download, or JSON envelope with the preview. */
             200: {
                 headers: {
                     /** @description Suggested filename (does not apply in preview mode). */
                     "Content-Disposition"?: string;
                     /** @description Disables intermediary caching of the download (does not apply to preview mode). */
                     "Cache-Control"?: string;
+                    /** @description No caching on the CSV or XLSX download (does not apply to the PDF or the preview). */
+                    Pragma?: string;
+                    /** @description Immediate expiry on the CSV or XLSX download (does not apply to the PDF or the preview). */
+                    Expires?: string;
+                    /** @description Prevents embedding the PDF in a frame (PDF download only). */
+                    "X-Frame-Options"?: "DENY";
                     [name: string]: unknown;
                 };
                 content: {
@@ -14127,7 +15595,7 @@ export interface operations {
                     "application/json": components["schemas"]["FinancePreviewResponse"];
                 };
             };
-            /** @description Invalid or missing `month` parameter, or a query parameter sent as an array (`invalid_month`, `invalid_user_id` or `invalid_param`) */
+            /** @description `invalid_month`: `month` is missing, is not in `YYYY-MM` format, or the month does not exist or is out of range. `invalid_user_id`: `user_id` is not in the expected format or is sent as an array. `invalid_param`: `format` is sent as an array. An array in `month` responds `invalid_month`; `limit` as an array is ignored. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -14137,7 +15605,7 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
-            /** @description Insufficient permissions. Also `email_verification_required`: the account's email cannot receive mail and, until it is fixed or verified, only reading the profile, fixing the email, and logging out are allowed. */
+            /** @description `permission_denied` without the permission in the scope or when the `user_id` account does not exist, `forbidden` when querying another account without platform scope, and `email_verification_required` when the account's email cannot receive mail. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -14147,62 +15615,38 @@ export interface operations {
                 };
             };
             429: components["responses"]["RateLimited"];
-            /**
-             * @description `pdf_render_failed`: the PDF could not be generated. Retry or request CSV or XLSX.
-             * @example {
-             *       "errors": [
-             *         {
-             *           "detail": "We couldn't generate the PDF. Try again."
-             *         }
-             *       ]
-             *     }
-             */
+            /** @description `pdf_render_failed` when generating the PDF, or `internal_error` on an unexpected failure. Another format can be retried. */
             500: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    /**
-                     * @example {
-                     *       "errors": [
-                     *         {
-                     *           "status": "500",
-                     *           "code": "pdf_render_failed",
-                     *           "detail": "No pudimos generar el PDF. Vuelve a intentarlo."
-                     *         }
-                     *       ],
-                     *       "meta": {
-                     *         "version": "1.193.0",
-                     *         "api_version": "v1",
-                     *         "request_id": "afa86be19be9"
-                     *       }
-                     *     }
-                     */
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
+            503: components["responses"]["Maintenance"];
         };
     };
     getFinanceByBank: {
         parameters: {
             query: {
                 /**
-                 * @description Month to report in `YYYY-MM` format. In the preview (`format=preview`) the month is cut in the time zone of whoever is querying; in the download, in the account owner's time zone.
+                 * @description Month to report in `YYYY-MM` format, between `1970-01` and `2100-12`. In the preview (`format=preview`) the month is cut in the time zone of whoever is querying; in the download, in the account owner's time zone.
                  * @example 2026-04
                  */
                 month: string;
                 /**
-                 * @description Requested file format for the download. Accepted: `csv`, `xlsx`, `pdf` or `preview`.
+                 * @description Requested format: `csv` (default), `xlsx`, `pdf` or `preview`. Any other value is treated as `csv`.
                  * @example csv
                  */
                 format?: "csv" | "xlsx" | "pdf" | "preview";
                 /**
-                 * @description Administrators only — UUID of the user to query.
+                 * @description Filter — UUID of another account to query. It only takes effect with `finance.reports.create` in platform scope; without that scope it responds `403`. Empty or equal to the caller's own is ignored.
                  * @example f47ac10b-58cc-4372-a567-0e02b2c3d479
                  */
                 user_id?: string;
                 /**
-                 * @description Trims the number of rows when the output is `csv` or `xlsx`. It does not affect the PDF, which carries its own 1000-row cap.
+                 * @description Filter — trims the `csv` and `xlsx` rows when it is 1–99999; otherwise the 100000-row cap applies. It does not affect `pdf` or `preview`.
                  * @example 500
                  */
                 limit?: number;
@@ -14213,13 +15657,19 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description CSV/XLSX/PDF stream, or JSON envelope in preview mode. */
+            /** @description CSV, XLSX or PDF file to download, or JSON envelope with the preview. */
             200: {
                 headers: {
                     /** @description Suggested filename (does not apply in preview mode). */
                     "Content-Disposition"?: string;
                     /** @description Disables intermediary caching of the download (does not apply to preview mode). */
                     "Cache-Control"?: string;
+                    /** @description No caching on the CSV or XLSX download (does not apply to the PDF or the preview). */
+                    Pragma?: string;
+                    /** @description Immediate expiry on the CSV or XLSX download (does not apply to the PDF or the preview). */
+                    Expires?: string;
+                    /** @description Prevents embedding the PDF in a frame (PDF download only). */
+                    "X-Frame-Options"?: "DENY";
                     [name: string]: unknown;
                 };
                 content: {
@@ -14229,7 +15679,7 @@ export interface operations {
                     "application/json": components["schemas"]["FinancePreviewResponse"];
                 };
             };
-            /** @description Invalid or missing `month` parameter, or a query parameter sent as an array (`invalid_month`, `invalid_user_id` or `invalid_param`) */
+            /** @description `invalid_month`: `month` is missing, is not in `YYYY-MM` format, or the month does not exist or is out of range. `invalid_user_id`: `user_id` is not in the expected format or is sent as an array. `invalid_param`: `format` is sent as an array. An array in `month` responds `invalid_month`; `limit` as an array is ignored. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -14239,7 +15689,7 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
-            /** @description Insufficient permissions. Also `email_verification_required`: the account's email cannot receive mail and, until it is fixed or verified, only reading the profile, fixing the email, and logging out are allowed. */
+            /** @description `permission_denied` without the permission in the scope or when the `user_id` account does not exist, `forbidden` when querying another account without platform scope, and `email_verification_required` when the account's email cannot receive mail. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -14249,67 +15699,43 @@ export interface operations {
                 };
             };
             429: components["responses"]["RateLimited"];
-            /**
-             * @description `pdf_render_failed`: the PDF could not be generated. Retry or request CSV or XLSX.
-             * @example {
-             *       "errors": [
-             *         {
-             *           "detail": "We couldn't generate the PDF. Try again."
-             *         }
-             *       ]
-             *     }
-             */
+            /** @description `pdf_render_failed` when generating the PDF, or `internal_error` on an unexpected failure. Another format can be retried. */
             500: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    /**
-                     * @example {
-                     *       "errors": [
-                     *         {
-                     *           "status": "500",
-                     *           "code": "pdf_render_failed",
-                     *           "detail": "No pudimos generar el PDF. Vuelve a intentarlo."
-                     *         }
-                     *       ],
-                     *       "meta": {
-                     *         "version": "1.193.0",
-                     *         "api_version": "v1",
-                     *         "request_id": "c0edce4bd185"
-                     *       }
-                     *     }
-                     */
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
+            503: components["responses"]["Maintenance"];
         };
     };
     getFinanceAccounting: {
         parameters: {
             query: {
                 /**
-                 * @description Month to export in `YYYY-MM` format. In the preview (`format=preview`) the month is cut in the time zone of whoever is querying; in the download, in the account owner's time zone. The date in the Date column (`DD/MM/YYYY`) is the day in that same time zone, written in the header.
+                 * @description Month to export in `YYYY-MM` format, between `1970-01` and `2100-12`. In the preview (`format=preview`) the month is cut in the time zone of whoever is querying; in the download, in the account owner's time zone. The day in the Date column (`DD/MM/YYYY`) is in that same time zone, written in the header.
                  * @example 2026-04
                  */
                 month: string;
                 /**
-                 * @description Decimal separator. `comma` → `1.234,56` (default); `dot` → `1,234.56`. Any other value is treated as `comma`.
+                 * @description Requested decimal separator: `comma` (default) or `dot`. Today the amount always comes out with a decimal comma (`1.234,56`), even with `dot`; any other value is treated as `comma`.
                  * @example comma
                  */
                 decimal?: "comma" | "dot";
                 /**
-                 * @description Requested file format for the download. Accepted: `csv`, `xlsx`, `pdf` or `preview`.
+                 * @description Requested format: `csv` (default), `xlsx`, `pdf` or `preview`. Any other value is treated as `csv`.
                  * @example csv
                  */
                 format?: "csv" | "xlsx" | "pdf" | "preview";
                 /**
-                 * @description Administrators only — UUID of the user to query.
+                 * @description Filter — UUID of another account to query. It only takes effect with `finance.reports.create` in platform scope; without that scope it responds `403`. Empty or equal to the caller's own is ignored.
                  * @example f47ac10b-58cc-4372-a567-0e02b2c3d479
                  */
                 user_id?: string;
                 /**
-                 * @description Trims the number of rows when the output is `csv` or `xlsx`. It does not affect the PDF, which carries its own 1000-row cap.
+                 * @description Filter — trims the `csv` and `xlsx` rows when it is 1–99999; otherwise the 100000-row cap applies. It does not affect `pdf` or `preview`.
                  * @example 500
                  */
                 limit?: number;
@@ -14320,13 +15746,19 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description CSV/XLSX/PDF stream, or JSON envelope in preview mode. */
+            /** @description CSV, XLSX or PDF file to download, or JSON envelope with the preview. */
             200: {
                 headers: {
                     /** @description Suggested filename (does not apply in preview mode). */
                     "Content-Disposition"?: string;
                     /** @description Disables intermediary caching of the download (does not apply to preview mode). */
                     "Cache-Control"?: string;
+                    /** @description No caching on the CSV or XLSX download (does not apply to the PDF or the preview). */
+                    Pragma?: string;
+                    /** @description Immediate expiry on the CSV or XLSX download (does not apply to the PDF or the preview). */
+                    Expires?: string;
+                    /** @description Prevents embedding the PDF in a frame (PDF download only). */
+                    "X-Frame-Options"?: "DENY";
                     [name: string]: unknown;
                 };
                 content: {
@@ -14336,7 +15768,7 @@ export interface operations {
                     "application/json": components["schemas"]["FinancePreviewResponse"];
                 };
             };
-            /** @description Invalid or missing `month` parameter, or a query parameter sent as an array (`invalid_month`, `invalid_user_id` or `invalid_param`) */
+            /** @description `invalid_month`: `month` is missing, is not in `YYYY-MM` format, or the month does not exist or is out of range. `invalid_user_id`: `user_id` is not in the expected format or is sent as an array. `invalid_param`: `format` or `decimal` is sent as an array. An array in `month` responds `invalid_month`; `limit` as an array is ignored. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -14346,7 +15778,7 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
-            /** @description Insufficient permissions. Also `email_verification_required`: the account's email cannot receive mail and, until it is fixed or verified, only reading the profile, fixing the email, and logging out are allowed. */
+            /** @description `permission_denied` without the permission in the scope or when the `user_id` account does not exist, `forbidden` when querying another account without platform scope, and `email_verification_required` when the account's email cannot receive mail. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -14356,57 +15788,33 @@ export interface operations {
                 };
             };
             429: components["responses"]["RateLimited"];
-            /**
-             * @description `pdf_render_failed`: the PDF could not be generated. Retry or request CSV or XLSX.
-             * @example {
-             *       "errors": [
-             *         {
-             *           "detail": "We couldn't generate the PDF. Try again."
-             *         }
-             *       ]
-             *     }
-             */
+            /** @description `pdf_render_failed` when generating the PDF, or `internal_error` on an unexpected failure. Another format can be retried. */
             500: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    /**
-                     * @example {
-                     *       "errors": [
-                     *         {
-                     *           "status": "500",
-                     *           "code": "pdf_render_failed",
-                     *           "detail": "No pudimos generar el PDF. Vuelve a intentarlo."
-                     *         }
-                     *       ],
-                     *       "meta": {
-                     *         "version": "1.193.0",
-                     *         "api_version": "v1",
-                     *         "request_id": "a726b7f98725"
-                     *       }
-                     *     }
-                     */
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
+            503: components["responses"]["Maintenance"];
         };
     };
     getFinanceCeps: {
         parameters: {
             query: {
                 /**
-                 * @description Start date (`YYYY-MM-DD`) in the time zone of the account owner (the authenticated user, or the account named in `user_id`).
+                 * @description Filter — Start date of the range, `YYYY-MM-DD`, a full day in the time zone of the exported account. Required; an invalid date responds `400` with `invalid_range`.
                  * @example 2026-04-01
                  */
                 from: string;
                 /**
-                 * @description End date (`YYYY-MM-DD`) in the time zone of the account owner (the authenticated user, or the account named in `user_id`), full day included. Must be ≥ `from`.
+                 * @description Filter — End date of the range, `YYYY-MM-DD`, the full day included in the time zone of the exported account. Required and not earlier than `from`; otherwise it responds `400` with `invalid_range`.
                  * @example 2026-04-30
                  */
                 to: string;
                 /**
-                 * @description Administrators only — UUID of the user to query.
+                 * @description Filter — Account whose CEPs are delivered. With no value, or with the caller's own UUID, it is the authenticated account. Another account requires the `finance.reports.create` permission at platform scope.
                  * @example f47ac10b-58cc-4372-a567-0e02b2c3d479
                  */
                 user_id?: string;
@@ -14425,9 +15833,9 @@ export interface operations {
                     "Content-Disposition"?: string;
                     /** @description Exact size of the ZIP archive in bytes. */
                     "Content-Length"?: number;
-                    /** @description Number of CEPs included in the ZIP archive. */
+                    /** @description Count of CEPs included in the ZIP archive. */
                     "X-Finance-Items"?: number;
-                    /** @description Disables intermediary caching of the download. */
+                    /** @description Prevents caching of the download. */
                     "Cache-Control"?: string;
                     [name: string]: unknown;
                 };
@@ -14435,7 +15843,7 @@ export interface operations {
                     "application/zip": string;
                 };
             };
-            /** @description `invalid_range`: Malformed dates or `to < from`. */
+            /** @description `invalid_range`: A date is missing or invalid, or `to` is earlier than `from`. `invalid_user_id`: The `user_id` of another account is not in the expected format. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -14445,7 +15853,7 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
-            /** @description Insufficient permissions. Also `email_verification_required`: the account's email cannot receive mail and, until it is fixed or verified, only reading the profile, fixing the email, and logging out are allowed. */
+            /** @description `forbidden`: `user_id` names another account and the `finance.reports.create` permission at platform scope is missing. Without the operation permission it responds `permission_denied`; it can also respond `email_verification_required`. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -14455,7 +15863,7 @@ export interface operations {
                 };
             };
             /**
-             * @description `no_ceps`: No CEPs available in the specified range.
+             * @description `no_ceps`: The range contains no available CEPs. An account named in `user_id` with no CEPs in the range responds the same way.
              * @example {
              *       "errors": [
              *         {
@@ -14479,9 +15887,13 @@ export interface operations {
                      *         }
                      *       ],
                      *       "meta": {
-                     *         "version": "1.193.0",
+                     *         "version": "1.422.5",
                      *         "api_version": "v1",
-                     *         "request_id": "a92038f215cb"
+                     *         "request_id": "a1b2c3d4e5f66f5e4d3c2b1a",
+                     *         "datetime": {
+                     *           "timezone": "UTC",
+                     *           "format": "ISO 8601"
+                     *         }
                      *       }
                      *     }
                      */
@@ -14489,6 +15901,7 @@ export interface operations {
                 };
             };
             429: components["responses"]["RateLimited"];
+            503: components["responses"]["Maintenance"];
         };
     };
     listFinanceCepExports: {
@@ -14506,12 +15919,47 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
+                    /**
+                     * @example {
+                     *       "data": [
+                     *         {
+                     *           "type": "cep_archive",
+                     *           "id": "f47ac10b-58cc-4372-a567-0e02b2c3d479",
+                     *           "attributes": {
+                     *             "status": "ready",
+                     *             "from": "2026-04-01",
+                     *             "to": "2026-04-30",
+                     *             "item_count": 42,
+                     *             "size_bytes": 1638400,
+                     *             "error_code": null,
+                     *             "created_at": "2026-05-01T15:00:00Z",
+                     *             "completed_at": "2026-05-01T15:00:20Z",
+                     *             "expires_at": "2026-05-02T15:00:20Z"
+                     *           },
+                     *           "links": {
+                     *             "self": "/v1/finance/ceps/exports/f47ac10b-58cc-4372-a567-0e02b2c3d479",
+                     *             "download": "/v1/finance/ceps/exports/f47ac10b-58cc-4372-a567-0e02b2c3d479/download"
+                     *           }
+                     *         }
+                     *       ],
+                     *       "meta": {
+                     *         "version": "1.422.5",
+                     *         "api_version": "v1",
+                     *         "request_id": "a1b2c3d4e5f66f5e4d3c2b1a",
+                     *         "datetime": {
+                     *           "timezone": "UTC",
+                     *           "format": "ISO 8601"
+                     *         }
+                     *       }
+                     *     }
+                     */
                     "application/json": components["schemas"]["CepArchiveListResponse"];
                 };
             };
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             429: components["responses"]["RateLimited"];
+            503: components["responses"]["Maintenance"];
         };
     };
     createFinanceCepExport: {
@@ -14560,12 +16008,12 @@ export interface operations {
             };
         };
         responses: {
-            /** @description The export was queued (`queued`), or it is the one already in progress for that range. */
+            /** @description The export was queued, or it is the one already in progress for the same organization, account and range. `Location` carries its path. */
             202: {
                 headers: {
                     /** @description Path of the export, to check its state. */
                     Location?: string;
-                    /** @description Only present when the request included the `Idempotency-Key` header. `false` marks a fresh response; `true` marks a response reused from the idempotency cache, which remains valid for 24 hours per account, endpoint, and key. */
+                    /** @description Only present when the request included `Idempotency-Key`. `false` when the response is new; `true` when the stored one is replayed, valid for 24 hours per active organization, endpoint and key. */
                     "Idempotent-Replayed"?: "true" | "false";
                     [name: string]: unknown;
                 };
@@ -14573,7 +16021,7 @@ export interface operations {
                     "application/json": components["schemas"]["CepArchiveResponse"];
                 };
             };
-            /** @description `invalid_range`: Malformed dates or `to < from`. */
+            /** @description `invalid_range`: A date is missing or invalid, or `to` is earlier than `from`. Also `body_empty`, `invalid_json`, `invalid_user_id` and `invalid_idempotency_key`. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -14583,7 +16031,7 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
-            /** @description Insufficient permissions. Also `email_verification_required`: the account's email cannot receive mail and, until it is fixed or verified, only reading the profile, fixing the email, and logging out are allowed. */
+            /** @description `forbidden`: `user_id` names another account and the `finance.reports.create` permission at platform scope is missing. Without the operation permission it responds `permission_denied`; it can also respond `email_verification_required`. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -14592,27 +16040,17 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `no_ceps`: No CEPs available in the specified range. */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorResponse"];
-                };
-            };
-            413: components["responses"]["PayloadTooLarge"];
             /**
-             * @description `range_too_large`: The range exceeds the maximum CEPs per export (10,000).
+             * @description `no_ceps`: The range contains no available CEPs. An account named in `user_id` with no CEPs in the range responds the same way.
              * @example {
              *       "errors": [
              *         {
-             *           "detail": "Some data needs fixing."
+             *           "detail": "There are no CEPs between 2026-04-01 and 2026-04-30."
              *         }
              *       ]
              *     }
              */
-            422: {
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -14621,28 +16059,44 @@ export interface operations {
                      * @example {
                      *       "errors": [
                      *         {
-                     *           "status": "422",
-                     *           "code": "validation_error",
-                     *           "detail": "Hay datos por corregir."
+                     *           "status": "404",
+                     *           "code": "no_ceps",
+                     *           "detail": "No hay CEP entre 2026-04-01 y 2026-04-30."
                      *         }
                      *       ],
                      *       "meta": {
-                     *         "version": "1.193.0",
+                     *         "version": "1.422.5",
                      *         "api_version": "v1",
-                     *         "request_id": "ab25e86f22f6"
+                     *         "request_id": "a1b2c3d4e5f66f5e4d3c2b1a",
+                     *         "datetime": {
+                     *           "timezone": "UTC",
+                     *           "format": "ISO 8601"
+                     *         }
                      *       }
                      *     }
                      */
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `export_limit_reached`: The account already has the maximum number of exports in progress. Check `Retry-After` and `meta.retry_after`. The API key request limit (`rate_limit_exceeded`) responds the same way. */
+            409: components["responses"]["IdempotencyKeyInProgress"];
+            413: components["responses"]["PayloadTooLarge"];
+            415: components["responses"]["UnsupportedMediaType"];
+            /** @description `range_too_large`: The range exceeds the maximum of 10,000 CEPs per export. `validation_error`: A field is not a string. `idempotency_key_reused`: The key was already used with a different body. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `export_limit_reached`: The active organization already has 2 exports in progress. `Retry-After` and `meta.retry_after` indicate the wait. Also `rate_limit_exceeded` for the request limit. */
             429: {
                 headers: {
                     "Retry-After"?: number;
-                    /** @description Configured request cap for this bucket. It is emitted on every 429 and, on the authenticated API, also on successful responses, where it is the per-key cap of the account plan. */
+                    /** @description Configured request cap for this window. It is emitted on every 429 and, on the authenticated API, also on successful responses, where it is the per-account cap of the plan, or the credential cap when it is the narrower one. */
                     "X-RateLimit-Limit"?: number;
-                    /** @description Requests remaining in the current window. Always 0 at the moment of the 429; on a successful response of the authenticated API it is what is left of the per-key cap. */
+                    /** @description Requests remaining in the current window. Always 0 at the moment of the 429; on a successful response of the authenticated API it is what is left of the cap reported in `X-RateLimit-Limit`. */
                     "X-RateLimit-Remaining"?: number;
                     /** @description Absolute Unix epoch (seconds) when the window resets. Emitted on every 429, alongside Retry-After, and on successful responses of the authenticated API. */
                     "X-RateLimit-Reset"?: number;
@@ -14652,7 +16106,7 @@ export interface operations {
                     "application/json": components["schemas"]["RetryAfterError"];
                 };
             };
-            /** @description `exports_busy`: Too many exports are in progress on the platform, or `dispatch_failed`: it could not be queued. Check `Retry-After` when present. */
+            /** @description `exports_busy`: There are already 5 exports in progress on the platform. `dispatch_failed`: The export could not be queued. `maintenance`: this part of the service is under maintenance. `Retry-After` accompanies `exports_busy` and `maintenance`; `meta.retry_after`, only `exports_busy`. */
             503: {
                 headers: {
                     "Retry-After"?: number;
@@ -14669,7 +16123,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description Export UUID. */
+                /** @description Export UUID. A value without that format responds `404` with `export_not_found`. */
                 id: string;
             };
             cookie?: never;
@@ -14687,16 +16141,46 @@ export interface operations {
             };
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
-            /** @description `export_not_found`: The export does not exist or was requested by someone else. */
+            /**
+             * @description `export_not_found`: The export does not exist in the active organization.
+             * @example {
+             *       "errors": [
+             *         {
+             *           "detail": "We could not find that export."
+             *         }
+             *       ]
+             *     }
+             */
             404: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
+                    /**
+                     * @example {
+                     *       "errors": [
+                     *         {
+                     *           "status": "404",
+                     *           "code": "export_not_found",
+                     *           "detail": "No encontramos esa exportación."
+                     *         }
+                     *       ],
+                     *       "meta": {
+                     *         "version": "1.422.5",
+                     *         "api_version": "v1",
+                     *         "request_id": "a1b2c3d4e5f66f5e4d3c2b1a",
+                     *         "datetime": {
+                     *           "timezone": "UTC",
+                     *           "format": "ISO 8601"
+                     *         }
+                     *       }
+                     *     }
+                     */
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
             429: components["responses"]["RateLimited"];
+            503: components["responses"]["Maintenance"];
         };
     };
     downloadFinanceCepExport: {
@@ -14704,7 +16188,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description Export UUID. */
+                /** @description Export UUID. A value without that format responds `404` with `export_not_found`. */
                 id: string;
             };
             cookie?: never;
@@ -14719,9 +16203,9 @@ export interface operations {
                     "Content-Disposition"?: string;
                     /** @description Exact size of the ZIP archive in bytes. */
                     "Content-Length"?: number;
-                    /** @description Number of CEPs included in the ZIP archive. */
+                    /** @description Count of CEPs included in the ZIP archive. */
                     "X-Finance-Items"?: number;
-                    /** @description Disables intermediary caching of the download. */
+                    /** @description Prevents caching of the download. */
                     "Cache-Control"?: string;
                     [name: string]: unknown;
                 };
@@ -14731,41 +16215,129 @@ export interface operations {
             };
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
-            /** @description `export_not_found`: The export does not exist or was requested by someone else. */
+            /**
+             * @description `export_not_found`: The export does not exist in the active organization.
+             * @example {
+             *       "errors": [
+             *         {
+             *           "detail": "We could not find that export."
+             *         }
+             *       ]
+             *     }
+             */
             404: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
+                    /**
+                     * @example {
+                     *       "errors": [
+                     *         {
+                     *           "status": "404",
+                     *           "code": "export_not_found",
+                     *           "detail": "No encontramos esa exportación."
+                     *         }
+                     *       ],
+                     *       "meta": {
+                     *         "version": "1.422.5",
+                     *         "api_version": "v1",
+                     *         "request_id": "a1b2c3d4e5f66f5e4d3c2b1a",
+                     *         "datetime": {
+                     *           "timezone": "UTC",
+                     *           "format": "ISO 8601"
+                     *         }
+                     *       }
+                     *     }
+                     */
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `export_not_ready`: The export is still in progress or failed. */
+            /**
+             * @description `export_not_ready`: The export is still in progress or failed.
+             * @example {
+             *       "errors": [
+             *         {
+             *           "detail": "That export is not ready yet or could not be generated."
+             *         }
+             *       ]
+             *     }
+             */
             409: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
+                    /**
+                     * @example {
+                     *       "errors": [
+                     *         {
+                     *           "status": "409",
+                     *           "code": "export_not_ready",
+                     *           "detail": "Esa exportación todavía no está lista o no se pudo generar."
+                     *         }
+                     *       ],
+                     *       "meta": {
+                     *         "version": "1.422.5",
+                     *         "api_version": "v1",
+                     *         "request_id": "a1b2c3d4e5f66f5e4d3c2b1a",
+                     *         "datetime": {
+                     *           "timezone": "UTC",
+                     *           "format": "ISO 8601"
+                     *         }
+                     *       }
+                     *     }
+                     */
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `export_expired`: The archive expired and was deleted. Request the export again. */
+            /**
+             * @description `export_expired`: The 24-hour window since it became ready has passed, or the archive is no longer available.
+             * @example {
+             *       "errors": [
+             *         {
+             *           "detail": "That export has expired and its file was deleted. Request it again."
+             *         }
+             *       ]
+             *     }
+             */
             410: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
+                    /**
+                     * @example {
+                     *       "errors": [
+                     *         {
+                     *           "status": "410",
+                     *           "code": "export_expired",
+                     *           "detail": "Esa exportación venció y su archivo ya se borró. Pídela de nuevo."
+                     *         }
+                     *       ],
+                     *       "meta": {
+                     *         "version": "1.422.5",
+                     *         "api_version": "v1",
+                     *         "request_id": "a1b2c3d4e5f66f5e4d3c2b1a",
+                     *         "datetime": {
+                     *           "timezone": "UTC",
+                     *           "format": "ISO 8601"
+                     *         }
+                     *       }
+                     *     }
+                     */
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
             429: components["responses"]["RateLimited"];
+            503: components["responses"]["Maintenance"];
         };
     };
     billingGetSubscription: {
         parameters: {
             query?: {
                 /**
-                 * @description Stripe Checkout Session (`cs_live_…` or `cs_test_…`) whose purchase should be verified against the mirror. It only adds `meta.checkout_session`; without it the response is unchanged.
+                 * @description Stripe Checkout Session (`cs_live_…` or `cs_test_…`) to verify. It only adds `meta.checkout_session`; another format returns `status=invalid` in that block, with no error.
                  * @example cs_test_a1B2c3D4e5F6g7H8i9J0kL
                  */
                 session_id?: string;
@@ -14776,7 +16348,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description User's active subscription with plan, cycle, and quota. */
+            /** @description The account's active subscription, with plan, cycle, and quota. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -14786,7 +16358,9 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
             429: components["responses"]["RateLimited"];
+            503: components["responses"]["Maintenance"];
         };
     };
     receiveValidationCompletedWebhook: {
