@@ -28,7 +28,8 @@
           "published_in": "DOF",
           "published_on": "2025-12-10",
           "title": "Disposiciones de carácter general que señalan los días del año 2026 en que las entidades financieras sujetas a la supervisión de la Comisión Nacional Bancaria y de Valores deberán cerrar sus puertas y suspender operaciones"
-        }
+        },
+        "weekend_non_business_days": ["2026-12-12"]
       }
     },
     "meta": {

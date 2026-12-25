@@ -21,7 +21,26 @@
         "normalized_data": {
           "amount": 15000.5
         },
-        "purged_at": "2026-10-02T09:30:00Z"
+        "purged_at": "2026-10-02T09:30:00Z",
+        "origin": {
+          "channel": "api",
+          "client": null,
+          "client_version": null,
+          "label": "API"
+        },
+        "image_available": false,
+        "retry_state": {
+          "enabled": false,
+          "max_retries": null,
+          "interval_seconds": null,
+          "outcomes": null,
+          "attempts_completed": 0,
+          "next_attempt_at": null,
+          "resolved_at": null,
+          "exhausted_at": null,
+          "cancelled_at": null,
+          "terminal_state": null
+        }
       },
       "links": {
         "self": "/v1/validations/f47ac10b-58cc-4372-a567-0e02b2c3d479"
@@ -35,6 +54,11 @@
         "message": "The response carries Spanish field names next to the English ones. The Spanish names stop being sent on March 1, 2027; read the English ones. See the migration guide.",
         "sunset": "2027-03-01",
         "documentation_url": "https://docs.veriko.mx/en/how-to/migrate-to-english-field-names"
+      },
+      "api_version": "v1",
+      "datetime": {
+        "timezone": "UTC",
+        "format": "ISO 8601"
       }
     }
   }

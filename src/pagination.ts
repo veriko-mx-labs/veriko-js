@@ -6,7 +6,7 @@
  * `iter*` iterators that request the next page only when the previous one runs out.
  *
  * `perPage` is clamped to the maximum of the operation, not rejected: 50 for
- * validations, 100 for deliveries and import previews. `Page.perPage` reports the
+ * validations, 100 for deliveries, import previews and API requests. `Page.perPage` reports the
  * value the API applied.
  *
  * @see https://docs.veriko.mx/en/concepts/pagination

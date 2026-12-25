@@ -55,7 +55,7 @@ validación pasa a `returned`.
 
 ## Las familias de operaciones
 
-El cliente agrupa las 75 operaciones M2M de la API en once familias:
+El cliente agrupa las 76 operaciones M2M de la API en once familias:
 
 | familia                | qué cubre                                                                                                                                                |
 | ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -266,6 +266,25 @@ filtro de coincidencia exacta. En un webhook, `parseWebhook()` la entrega en
 `event.data.attributes.client_ref`. La API rechaza con `422` (`invalid_client_ref`) una referencia
 que incumple las reglas.
 
+### Corregir una validación
+
+Una validación que terminó sin confirmar la transferencia (`failed`, `error`, `not_found` o
+`invalid`) se corrige con `sourceValidationId`, sin subir la imagen otra vez. Los datos corregidos
+van como en cualquier validación por campos, y consume una unidad de cuota.
+
+```ts
+const corrected = await client.validateTransfer({
+  amount: 15000.5,
+  trackingKey: 'MXBA20250315001234',
+  beneficiaryAccount: '012180004412345678',
+  sourceValidationId: '3fa85f64-5717-4562-b3fc-2c963f66afa6',
+});
+console.log(corrected.attributes.corrected_from?.id);
+```
+
+Una original inexistente responde `404`, y una que no admite corrección, `422` con
+`correction_source_not_eligible`.
+
 ### Duplicado y conflicto de cuenta
 
 `attributes.duplicate_of` trae el `id` y el `created_at` de una validación `valid` anterior de la
@@ -360,7 +379,7 @@ for await (const item of client.validations.iter({ from: '2025-03-01', to: '2025
 `iter()` es un `AsyncIterable` y pide la página siguiente sólo cuando se agota la anterior.
 `maxPages` acota el recorrido. Cada `Page` trae `items`, `page`, `perPage`, `total`, `totalPages`,
 `hasNext` y `meta`. La API limita `perPage` al máximo de la operación (50 en validaciones, 100 en
-entregas y vistas previas de importación) y no lo rechaza. `Page.perPage` informa el valor que la
+entregas, vistas previas de importación y peticiones con clave de API) y no lo rechaza. `Page.perPage` informa el valor que la
 API aplicó.
 
 Los filtros (`status`, `type`, `from`, `to`, `search`, `playground`, `withDeleted`, `batchId`,
@@ -527,6 +546,9 @@ código exacto (`404`), una familia (`'5xx'`) o `'none'` para las entregas sin r
 `minResponseTimeMs` las respuestas lentas, y `q` busca en el identificador, el endpoint, el evento,
 la validación y el código HTTP. `exportDeliveries()` acepta los mismos filtros y `limit`.
 
+`client.webhooks.list()` devuelve todos los endpoints. `q` busca en la URL y la descripción, y con
+`page` o `perPage` devuelve sólo esa página.
+
 ## Catálogo y estado de Banxico
 
 ```ts
@@ -575,9 +597,17 @@ Registrar una cuenta archivada la reactiva: la API responde `200` en lugar de `2
 `beneficiary.reactivated` es `true`. Sin `label`, la cuenta conserva su alias. Registrar una cuenta
 que ya está activa lanza `InvalidRequestError` con `beneficiary_already_registered`.
 
-`client.beneficiaries.list()` recorre la lista completa y no pagina. `delete()` archiva una cuenta
-sin borrarla, y `list({ withArchived: true })` devuelve sólo las archivadas. `export()` la descarga
-en CSV o XLSX.
+`client.beneficiaries.list()` devuelve la lista completa: lee todas las páginas de la API. Con `page`
+o `perPage` devuelve sólo esa página (50 cuentas de forma predeterminada, 100 como máximo), y
+`.withResponse()` trae el total en `response.meta.pagination`. `q` busca en el alias, el banco y el
+número de cuenta, `banks` filtra por códigos SPEI y `date` por el día de alta.
+
+```ts
+const found = await client.beneficiaries.list({ q: 'Proveedor', banks: ['40012'] });
+```
+
+`delete()` archiva una cuenta sin borrarla, y `list({ withArchived: true })` devuelve sólo las
+archivadas. `export()` la descarga en CSV o XLSX.
 
 ### Importación masiva
 
@@ -620,11 +650,24 @@ console.log(summary.attributes?.used, 'de', summary.attributes?.limit);
 
 const history = await client.usage.history({ months: 6 });
 const limits = await client.usage.limits();
+
+const metrics = await client.usage.apiUsage();
+console.log(metrics.attributes.requests_today, metrics.attributes.quota.remaining);
+
+const page = await client.usage.apiRequests({ perPage: 100 });
+for await (const request of client.usage.iterApiRequests({ maxPages: 3 })) {
+  console.log(request.created_at, request.endpoint, request.response_status);
+}
 ```
 
 `summary()` trae la cuota del plan vigente y `limits()` los límites de tasa, que son aparte de esa
-cuota. `breakdown()`, `heatmap()` y `apiUsage()` desglosan el consumo, y
-`client.usage.export({ format: 'csv' })` descarga el registro de actividad.
+cuota. `breakdown()`, `heatmap()` y `apiUsage()` desglosan el consumo. `apiRequests()` lista las
+peticiones hechas con clave de API, de la más reciente a la más antigua, y `iterApiRequests()` las
+recorre. `client.usage.export({ format: 'csv' })` descarga el registro de actividad.
+
+`client.billing.getSubscription()` trae la suscripción activa. Con `sessionId`, una sesión de Stripe
+Checkout, `checkoutSession` indica si la compra ya se refleja en ella. `pause` aparece cuando hay una
+pausa programada o vigente.
 
 ## Exportaciones de CEP
 
@@ -1047,7 +1090,7 @@ completos, para cuando necesites una operación que el SDK todavía no envuelve.
 
 ## Superficie M2M
 
-El SDK cubre exactamente las 75 operaciones del spec público: `security: []` para las públicas y
+El SDK cubre exactamente las 76 operaciones del spec público: `security: []` para las públicas y
 `ApiKeyAuth` para las autenticadas.
 
 Entre ellas están el perfil y su política de reintentos, el resumen del panel, los dos endpoints

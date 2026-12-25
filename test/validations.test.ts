@@ -603,7 +603,7 @@ describe('client.validations', () => {
 
       const stats = await client.validations.stats({ from: '2025-03-01', withDeleted: false });
 
-      assert.equal(stats.attributes?.total, 47);
+      assert.equal(stats.attributes.total, 47);
       assert.equal(stats.attributes.by_type?.ocr, 17);
       assert.equal(server.request(0).url.startsWith('/v1/validations/stats?'), true);
       assert.equal(query(0).get('from'), '2025-03-01');

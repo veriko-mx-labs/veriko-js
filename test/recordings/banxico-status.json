@@ -14,7 +14,24 @@
         "status_label": "Operativo",
         "message": "El servicio de verificación está operando normalmente.",
         "last_verified_at": "2026-04-11T15:30:00Z",
-        "estimated_recovery_at": null
+        "estimated_recovery_at": null,
+        "check_interval_seconds": 300,
+        "bank_connections": {
+          "status": "ok",
+          "verified_at": "2026-04-11T15:28:00Z",
+          "source": {
+            "name": "Banco de México",
+            "url": "https://www.banxico.org.mx/monspei/"
+          },
+          "findings": [
+            {
+              "bank_code": "40012",
+              "bank_name": "BBVA MEXICO",
+              "state": "disconnected",
+              "since": "2026-04-11T15:00:00Z"
+            }
+          ]
+        }
       }
     },
     "meta": {

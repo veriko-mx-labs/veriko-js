@@ -48,9 +48,10 @@ const OPERATION_RECORDINGS: Record<string, readonly string[]> = {
   createFinanceCepExport: ['finance-cep-export-queued'],
   listFinanceCepExports: ['finance-cep-exports'],
   getFinanceCepExport: ['finance-cep-export-ready'],
-  billingGetSubscription: ['billing-subscription'],
+  billingGetSubscription: ['billing-subscription', 'billing-subscription-checkout'],
   exportApiUsage: ['api-usage-export-csv'],
   getApiUsage: ['api-usage'],
+  listApiRequests: ['api-requests'],
   listBanks: ['banks'],
   banxicoPublicStatus: ['banxico-status'],
   banxicoPublicTimeseries: ['banxico-timeseries'],
@@ -61,7 +62,7 @@ const OPERATION_RECORDINGS: Record<string, readonly string[]> = {
   getBeneficiaryImportPreview: ['beneficiaries-import-preview'],
   patchBeneficiaryImportRow: ['beneficiaries-import-row-updated'],
   downloadBeneficiaryImportTemplate: ['beneficiaries-import-template'],
-  listBeneficiaries: ['beneficiaries-list'],
+  listBeneficiaries: ['beneficiaries-list', 'beneficiaries-list-page1', 'beneficiaries-list-page2'],
   createBeneficiary: ['beneficiary-created', 'beneficiary-reactivated'],
   lookupBeneficiaryAccount: ['beneficiary-lookup'],
   validateAccount: ['beneficiary-validate-account'],
@@ -101,6 +102,7 @@ const OPERATION_RECORDINGS: Record<string, readonly string[]> = {
     'validate-429-quota',
     'validate-503',
     'validate-candidates',
+    'validate-correction',
     'validate-not-found',
     'validate-queued',
     'validate-sync-deadline',
@@ -123,7 +125,7 @@ const OPERATION_RECORDINGS: Record<string, readonly string[]> = {
   regenerateWebhookSecret: ['webhook-secret-rotated'],
   sendWebhookTest: ['webhook-test-failed', 'webhook-test-ok'],
   updateWebhook: ['webhook-updated'],
-  listWebhooks: ['webhooks-list'],
+  listWebhooks: ['webhooks-list', 'webhooks-list-page1', 'webhooks-list-page2'],
 };
 
 // These are incoming bodies to test the signature and the parser, not responses of an operation.

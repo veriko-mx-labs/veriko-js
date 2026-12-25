@@ -18,6 +18,7 @@ import { PROJECT_ROOT } from './harness.js';
 
 interface Schema {
   $ref?: string;
+  default?: string;
   enum?: string[];
   'x-terminal-values'?: string[];
   items?: Schema;
@@ -143,18 +144,21 @@ describe('the constants that mirror the spec', () => {
   });
 
   it('keeps the formats of every export', () => {
-    const operationIds = [
-      'exportValidations',
+    for (const operationId of [
       'exportWebhookDeliveries',
       'exportAllDeliveries',
-      'exportBeneficiaries',
       'exportApiUsage',
-    ];
-    for (const operationId of operationIds) {
+    ]) {
       assert.deepEqual(
         [...EXPORT_FORMATS].sort(),
         [...(parameterSchema(operationId, 'format').enum ?? [])].sort(),
       );
+    }
+    // These two serve any value other than `xlsx` as CSV, so the spec declares no list.
+    for (const operationId of ['exportValidations', 'exportBeneficiaries']) {
+      const format = parameterSchema(operationId, 'format');
+      assert.equal(format.enum, undefined);
+      assert.ok(EXPORT_FORMATS.includes(format.default as (typeof EXPORT_FORMATS)[number]));
     }
   });
 });

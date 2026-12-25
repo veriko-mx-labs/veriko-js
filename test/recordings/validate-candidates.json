@@ -40,7 +40,14 @@
         "candidate_match": {
           "index": 1,
           "account_last4": "7771"
-        }
+        },
+        "origin": {
+          "channel": "api",
+          "client": null,
+          "client_version": null,
+          "label": "API"
+        },
+        "image_available": false
       },
       "links": {
         "self": "/v1/validations/f47ac10b-58cc-4372-a567-0e02b2c3d479",

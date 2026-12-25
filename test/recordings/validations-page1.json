@@ -28,7 +28,21 @@
             "enabled": false,
             "attempts_completed": 0,
             "next_attempt_at": null,
-            "terminal_state": null
+            "terminal_state": null,
+            "max_retries": null,
+            "interval_seconds": null,
+            "outcomes": null,
+            "resolved_at": null,
+            "exhausted_at": null,
+            "cancelled_at": null
+          },
+          "bank_code": "40012",
+          "error_code": null,
+          "origin": {
+            "channel": "api",
+            "client": null,
+            "client_version": null,
+            "label": "API"
           }
         }
       },
@@ -52,7 +66,21 @@
             "enabled": false,
             "attempts_completed": 0,
             "next_attempt_at": null,
-            "terminal_state": null
+            "terminal_state": null,
+            "max_retries": null,
+            "interval_seconds": null,
+            "outcomes": null,
+            "resolved_at": null,
+            "exhausted_at": null,
+            "cancelled_at": null
+          },
+          "bank_code": "40012",
+          "error_code": null,
+          "origin": {
+            "channel": "api",
+            "client": null,
+            "client_version": null,
+            "label": "API"
           }
         }
       }

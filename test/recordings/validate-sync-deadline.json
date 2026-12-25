@@ -40,6 +40,13 @@
         "message": "The response carries Spanish field names next to the English ones. The Spanish names stop being sent on March 1, 2027; read the English ones. See the migration guide.",
         "sunset": "2027-03-01",
         "documentation_url": "https://docs.veriko.mx/en/how-to/migrate-to-english-field-names"
+      },
+      "version": "1.422.0",
+      "api_version": "v1",
+      "request_id": "a1b2c3d4e5f66f5e4d3c2b1a",
+      "datetime": {
+        "timezone": "UTC",
+        "format": "ISO 8601"
       }
     }
   }

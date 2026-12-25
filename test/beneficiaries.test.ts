@@ -128,6 +128,48 @@ describe('client.beneficiaries', () => {
       assert.equal(query(1).get('with_archived'), '0');
     });
 
+    it('q, date and banks travel with their names', async () => {
+      server.enqueue('beneficiaries-list');
+
+      await client.beneficiaries.list({ q: 'ABC', date: '2026-04-01', banks: ['40012', '40002'] });
+
+      assert.equal(query(0).get('q'), 'ABC');
+      assert.equal(query(0).get('date'), '2026-04-01');
+      assert.equal(query(0).get('banks'), '40012,40002');
+    });
+
+    it('without page or perPage, every page is read', async () => {
+      server.enqueue('beneficiaries-list-page1').enqueue('beneficiaries-list-page2');
+
+      const beneficiaries = await client.beneficiaries.list({ q: 'a' });
+
+      assert.deepEqual(
+        beneficiaries.map((beneficiary) => beneficiary.id),
+        ['42', '43'],
+      );
+      assert.equal(query(1).get('page'), '2');
+      assert.equal(query(1).get('per_page'), '1');
+      assert.equal(query(1).get('q'), 'a');
+      assert.equal(server.requests.length, 2);
+    });
+
+    it('with page or perPage, that page only', async () => {
+      server.enqueue('beneficiaries-list-page1');
+
+      const { data, response } = await client.beneficiaries
+        .list({ page: 1, perPage: 1 })
+        .withResponse();
+
+      assert.equal(data.length, 1);
+      assert.equal(server.requests.length, 1);
+      assert.deepEqual(response.meta['pagination'], {
+        page: 1,
+        per_page: 1,
+        total: 2,
+        total_pages: 2,
+      });
+    });
+
     it('change the label, the account or the bank', async () => {
       server.enqueue('beneficiary-updated');
 

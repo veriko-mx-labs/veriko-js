@@ -136,7 +136,7 @@ describe('parseWebhook', () => {
     const event = parseWebhook(payload, sign(payload), SECRET);
 
     assert.equal(event.event, 'validation.retry.resolved');
-    assert.equal(event.data?.attributes.retry_state?.attempts_completed, 3);
+    assert.equal(event.data?.attributes.retry_state.attempts_completed, 3);
     assert.equal(event.data.attributes.retry_state.terminal_state, 'resolved');
   });
 

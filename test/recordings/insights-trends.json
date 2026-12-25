@@ -10,7 +10,11 @@
         "range": "7d",
         "metric": "volume",
         "scope": "self",
-        "series": [{}]
+        "series": [
+          {
+            "bucket": "2026-12-22"
+          }
+        ]
       }
     },
     "meta": {

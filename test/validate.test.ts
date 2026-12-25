@@ -235,13 +235,28 @@ describe('validateTransfer', () => {
     assert.equal(server.json(0)['client_ref'], '');
   });
 
+  it('sourceValidationId travels as source_validation_id and links the correction', async () => {
+    server.enqueue('validate-correction');
+
+    const validation = await client.validateTransfer({
+      sendDate: '2025-03-15',
+      amount: 15000.5,
+      trackingKey: 'MXBA20250315001234',
+      beneficiaryAccount: '012180004412345678',
+      sourceValidationId: '3fa85f64-5717-4562-b3fc-2c963f66afa6',
+    });
+
+    assert.equal(server.json(0)['source_validation_id'], '3fa85f64-5717-4562-b3fc-2c963f66afa6');
+    assert.equal(validation.attributes.corrected_from?.id, '3fa85f64-5717-4562-b3fc-2c963f66afa6');
+  });
+
   it('read a validation by its identifier', async () => {
     server.enqueue('validation-retrying');
 
     const validation = await client.getValidation('f47ac10b-58cc-4372-a567-0e02b2c3d479');
 
     assert.equal(server.request(0).url, '/v1/validations/f47ac10b-58cc-4372-a567-0e02b2c3d479');
-    assert.equal(validation.attributes.retry_state?.enabled, true);
+    assert.equal(validation.attributes.retry_state.enabled, true);
     assert.equal(validation.attributes.retry_state.attempts_completed, 2);
     assert.equal(validation.attributes.retry_state.next_attempt_at, '2025-03-15T14:42:11Z');
   });

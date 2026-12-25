@@ -61,6 +61,8 @@ import {
   isCepExportTerminal,
   isImportSettled,
   isSettled,
+  type ApiRequest,
+  type ApiRequestsParams,
   type ApiUsage,
   type Bank,
   type BankList,
@@ -75,6 +77,7 @@ import {
   type AccountValidation,
   type BeneficiaryLookup,
   type BillingSubscription,
+  type BillingSubscriptionOptions,
   type BinLookup,
   type CanonicalOcrParams,
   type CanonicalTransferParams,
@@ -119,6 +122,7 @@ import {
   type InsightsTrends,
   type ListBeneficiariesParams,
   type ListValidationsParams,
+  type ListWebhooksOptions,
   type OcrValidationRequest,
   type PublicPlanComparison,
   type PublicPlans,
@@ -357,6 +361,9 @@ function directBody(input: ValidateTransferParams): ValidationRequest {
   }
   if (params.retryPolicy !== undefined) body.retry_policy = params.retryPolicy;
   if (params.clientRef !== undefined) body.client_ref = params.clientRef;
+  if (params.sourceValidationId !== undefined) {
+    body.source_validation_id = params.sourceValidationId;
+  }
   return body;
 }
 
@@ -669,6 +676,37 @@ async function readValidation(
   return { notModified: false, validation, response };
 }
 
+/**
+ * The items of a paginated collection.
+ *
+ * With `page` or `perPage` it reads that one page. Without them it walks every page, so
+ * the result is the whole list.
+ */
+async function readItems<T>(
+  send: Send,
+  path: string,
+  query: Query,
+  page: number | undefined,
+  perPage: number | undefined,
+): Promise<T[]> {
+  const first = parsePage<T>(
+    await send({ method: 'GET', path, query: { ...query, page, per_page: perPage } }),
+  );
+  if (page !== undefined || perPage !== undefined) return first.items;
+
+  const items = [...first.items];
+  for (let current = first; current.hasNext && current.items.length > 0;) {
+    const response = await send({
+      method: 'GET',
+      path,
+      query: { ...query, page: current.page + 1, per_page: first.perPage },
+    });
+    current = parsePage<T>(response);
+    items.push(...current.items);
+  }
+  return items;
+}
+
 // ── Validations ─────────────────────────────────────────────────────────────
 
 /**
@@ -793,9 +831,10 @@ export class Validations {
     call: CallOptions,
   ): Promise<ValidationWithEtag> {
     if (!result.queued) return result;
+    const status = result.attributes.status as QueuedValidation['status'] | undefined;
     const queued: QueuedValidation = {
       id: result.id,
-      status: result.attributes.status ?? 'processing',
+      status: status ?? 'processing',
       etag: result.queued.etag,
       location: result.queued.location,
       nextPollAfterSeconds: result.queued.nextPollAfterSeconds,
@@ -1323,15 +1362,22 @@ export class Webhooks {
   }
 
   /**
-   * Lists the registered endpoints, without their secrets.
+   * Lists the registered endpoints, without their secrets, from newest to oldest.
    *
-   * `GET /v1/webhooks`.
+   * `GET /v1/webhooks`. Without `page` or `perPage` it returns the whole list, reading
+   * every page; with either, that page only, and `.withResponse()` carries the counters in
+   * `meta.pagination`. `q` searches the URL and the description.
    */
-  list(options?: CallOptions): ApiPromise<WebhookEndpoint[]> {
-    return this.transport.call(options, async (send) => {
-      const response = await send({ method: 'GET', path: '/webhooks' });
-      return readList<WebhookEndpoint>(response, 'of the endpoints');
-    });
+  list(options: ListWebhooksOptions = {}): ApiPromise<WebhookEndpoint[]> {
+    return this.transport.call(options, (send) =>
+      readItems<WebhookEndpoint>(
+        send,
+        '/webhooks',
+        { q: options.q },
+        options.page,
+        options.perPage,
+      ),
+    );
   }
 
   /**
@@ -1787,20 +1833,28 @@ export class Beneficiaries {
   }
 
   /**
-   * Lists the saved beneficiary accounts.
+   * Lists the saved beneficiary accounts, from newest to oldest.
    *
-   * `GET /v1/beneficiaries`. Not paginated: it returns the whole list. `withArchived: true`
-   * brings only the archived ones and `false` only the active ones.
+   * `GET /v1/beneficiaries`. Without `page` or `perPage` it returns the whole list, reading
+   * every page; with either, that page only, and `.withResponse()` carries the counters in
+   * `meta.pagination`. `withArchived: true` brings only the archived ones and `false` only
+   * the active ones. `q`, `banks` and `date` filter on the server.
    */
   list(params: ListBeneficiariesParams = {}, options?: CallOptions): ApiPromise<Beneficiary[]> {
-    return this.transport.call(options, async (send) => {
-      const response = await send({
-        method: 'GET',
-        path: '/beneficiaries',
-        query: { with_archived: flag(params.withArchived) },
-      });
-      return readList<Beneficiary>(response, 'of the beneficiaries');
-    });
+    return this.transport.call(options, (send) =>
+      readItems<Beneficiary>(
+        send,
+        '/beneficiaries',
+        {
+          with_archived: flag(params.withArchived),
+          q: params.q,
+          date: params.date,
+          banks: joinList(params.banks),
+        },
+        params.page,
+        params.perPage,
+      ),
+    );
   }
 
   /**
@@ -2239,13 +2293,49 @@ export class Usage {
   /**
    * The API usage metrics of the account.
    *
-   * `GET /v1/api/usage`. It gathers today's and the month's requests, the quota of the
-   * plan, the latest requests and the status of the Banxico service.
+   * `GET /v1/api/usage`. `attributes` gathers today's and the month's requests, the quota
+   * of the plan, the latest requests, the usage history and the status of the Banxico
+   * service.
    */
   apiUsage(options?: CallOptions): ApiPromise<ApiUsage> {
     return this.transport.call(options, async (send) => {
       const response = await send({ method: 'GET', path: '/api/usage' });
       return readData<ApiUsage>(response, 'of the metrics');
+    });
+  }
+
+  /**
+   * The requests made with an API key, from newest to oldest.
+   *
+   * `GET /v1/api/requests`. It includes the ones of the test bench, marked in
+   * `is_playground`, and the ones that answered with an error. Requests made from the
+   * dashboard or from connected apps do not appear.
+   */
+  apiRequests(params: ApiRequestsParams = {}, options?: CallOptions): ApiPromise<Page<ApiRequest>> {
+    return this.transport.call(options, async (send) => {
+      const response = await send({
+        method: 'GET',
+        path: '/api/requests',
+        query: { page: params.page, per_page: params.perPage },
+      });
+      return parsePage<ApiRequest>(response);
+    });
+  }
+
+  /**
+   * Walks the requests made with an API key.
+   *
+   * It requests each page when the previous one runs out. `maxPages` bounds the walk, and
+   * `page` sets the starting page.
+   */
+  iterApiRequests(
+    params: ApiRequestsParams & IterOptions = {},
+    options?: CallOptions,
+  ): AsyncIterable<ApiRequest> {
+    const { maxPages, page, ...rest } = params;
+    return iteratePages((number) => this.apiRequests({ ...rest, page: number }, options), {
+      startPage: page ?? 1,
+      maxPages,
     });
   }
 
@@ -2881,15 +2971,33 @@ export class Finance {
 export class Billing {
   constructor(private readonly transport: Transport) {}
 
-  /** `GET /v1/billing/subscription`. */
-  getSubscription(options?: CallOptions): ApiPromise<BillingSubscription> {
+  /**
+   * The active subscription of the account.
+   *
+   * `GET /v1/billing/subscription`. With `sessionId`, `checkoutSession` says whether that
+   * purchase is already reflected in the subscription. `pause` appears when a pause is
+   * scheduled or in effect.
+   */
+  getSubscription(options: BillingSubscriptionOptions = {}): ApiPromise<BillingSubscription> {
     return this.transport.call(options, async (send) => {
-      const response = await send({ method: 'GET', path: '/billing/subscription' });
-      return readData<BillingSubscription>(response, 'of the subscription');
+      const response = await send({
+        method: 'GET',
+        path: '/billing/subscription',
+        query: { session_id: options.sessionId },
+      });
+      const subscription = readData<BillingSubscription>(response, 'of the subscription');
+      const meta = readMeta(readDocument(response));
+      if (meta['checkout_session']) {
+        subscription.checkoutSession = meta[
+          'checkout_session'
+        ] as BillingSubscription['checkoutSession'];
+      }
+      if (meta['pause']) subscription.pause = meta['pause'] as BillingSubscription['pause'];
+      return subscription;
     });
   }
 
-  subscription(options?: CallOptions): ApiPromise<BillingSubscription> {
+  subscription(options?: BillingSubscriptionOptions): ApiPromise<BillingSubscription> {
     return this.getSubscription(options);
   }
 }

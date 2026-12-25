@@ -78,6 +78,11 @@ export interface ValidationRequest {
   retry_policy?: RetryPolicy;
   /** Reference of your own, from 1 to 64 characters, that returns in the validation and in webhooks. */
   client_ref?: string;
+  /**
+   * Identifier of an earlier validation that this one corrects: one that finished without
+   * confirming the transfer (`failed`, `error`, `not_found` or `invalid`).
+   */
+  source_validation_id?: string;
 }
 
 /**
@@ -97,6 +102,7 @@ export const VALIDATION_REQUEST_FIELDS = [
   'recipient_is_bank',
   'retry_policy',
   'client_ref',
+  'source_validation_id',
 ] as const;
 
 /**
@@ -192,12 +198,9 @@ export function isSettled(validation: Validation): boolean {
   const status = validation.attributes.status;
   if (!isTerminal(status)) return false;
   if (!RETRYABLE_OUTCOMES.includes(status as (typeof RETRYABLE_OUTCOMES)[number])) return true;
-  const state = validation.attributes.retry_state;
-  const cycleAlive =
-    state?.enabled === true &&
-    (state.terminal_state === undefined ||
-      state.terminal_state === null ||
-      state.terminal_state === 'pending');
+  // A payload without the block is tolerated: the validation has no cycle.
+  const state = validation.attributes.retry_state as RetryState | undefined;
+  const cycleAlive = state?.enabled === true && (state.terminal_state ?? 'pending') === 'pending';
   return !cycleAlive;
 }
 
@@ -541,6 +544,18 @@ interface ValidateTransferBase {
   /** Reference of your own, from 1 to 64 characters, that returns in the validation and in webhooks. */
   clientRef?: string;
   /**
+   * Identifier of an earlier validation that this one corrects, without uploading the
+   * receipt again: one of the same organization that finished without confirming the
+   * transfer (`failed`, `error`, `not_found` or `invalid`).
+   *
+   * The new validation returns it in `attributes.corrected_from`, and the original returns
+   * the new one in `attributes.corrected_to`. It consumes one unit of quota and, without
+   * its own `clientRef`, keeps the one of the original. An original that does not exist
+   * answers `404`, and one that does not admit correction, `422`
+   * (`correction_source_not_eligible`).
+   */
+  sourceValidationId?: string;
+  /**
    * Identifier of the business attempt: the order, batch or transaction number.
    *
    * With it, repeating the request does not duplicate the validation for 24 hours.
@@ -568,6 +583,7 @@ export interface CanonicalTransferParams {
   recipientIsBank?: boolean | 0 | 1;
   retryPolicy?: RetryPolicy;
   clientRef?: string;
+  sourceValidationId?: string;
   idempotencyKey?: string;
 }
 
@@ -726,6 +742,16 @@ export interface RegenerateSecretParams {
   immediate?: boolean;
 }
 
+/** The options of `webhooks.list()`. */
+export interface ListWebhooksOptions extends CallOptions {
+  /** Searches the URL and the description of the endpoint. */
+  q?: string;
+  /** Page to read, from 1. */
+  page?: number;
+  /** From 1 to 100; 50 by default. A value outside that range is clamped. */
+  perPage?: number;
+}
+
 /** An institution of the SPEI catalog. */
 export type Bank = Schemas['BankResource'];
 
@@ -776,7 +802,33 @@ export type InsightsTopBeneficiaries = ResourceOf<'getUserInsightsTopBeneficiari
 
 export type FinanceSummary = ResourceOf<'getFinanceSummary', 200>;
 export type FinancePreview = ResourceOf<'getFinanceMonthly', 200>;
-export type BillingSubscription = ResourceOf<'billingGetSubscription', 200>;
+
+type BillingSubscriptionMeta = NonNullable<
+  JsonBody<operations['billingGetSubscription']['responses'][200]>['meta']
+>;
+
+/** The verification of a Checkout session (`meta.checkout_session`). */
+export type CheckoutSession = NonNullable<BillingSubscriptionMeta['checkout_session']>;
+
+/** The pause window of a paid subscription (`meta.pause`). */
+export type SubscriptionPause = NonNullable<BillingSubscriptionMeta['pause']>;
+
+/** The active subscription, with the blocks of `meta` that describe it. */
+export type BillingSubscription = ResourceOf<'billingGetSubscription', 200> & {
+  /** Only when the request carried `sessionId`. */
+  checkoutSession?: CheckoutSession;
+  /** Only when a pause is scheduled or in effect. */
+  pause?: SubscriptionPause;
+};
+
+/** The options of `billing.getSubscription()`. */
+export interface BillingSubscriptionOptions extends CallOptions {
+  /**
+   * A Stripe Checkout session (`cs_live_…` or `cs_test_…`) to verify: the result carries
+   * `checkoutSession`.
+   */
+  sessionId?: string;
+}
 
 export type FinanceStatementFormat = 'pdf' | 'xlsx' | 'csv' | 'html';
 export type FinancePreviewFormat = 'csv' | 'xlsx' | 'pdf' | 'preview';
@@ -1165,7 +1217,8 @@ export interface AccountValidation {
     length: number;
     /** `true` when the original text had only digits. */
     is_numeric: boolean;
-    account_type: 'clabe' | 'card' | 'phone' | 'unknown';
+    /** `bin` when a card was resolved by its BIN. */
+    account_type: 'clabe' | 'card' | 'phone' | 'bin' | 'unknown';
     /** `true` when the text is complete for its type (18, 16 or 10 digits). */
     is_complete: boolean;
     /** CLABE check digit or card Luhn; for a phone, always `false`. */
@@ -1174,7 +1227,7 @@ export interface AccountValidation {
     /** The 18-digit CLABE when 17 arrived and the check digit could be computed. */
     auto_completed?: string | null;
     /** The bank resolved by prefix or BIN, or `null` if it was not identified. */
-    bank?: { banxico_code?: string | null; name?: string } | null;
+    bank?: { banxico_code?: string | null; name?: string; prefix?: string } | null;
     /** The BIN data when it is a card. */
     card?: {
       bin?: string;
@@ -1224,8 +1277,19 @@ export type UsageLimits = ResourceOf<'getUsageLimits', 200>;
 /** The validations grouped by day and hour. */
 export type UsageHeatmap = Schemas['UsageHeatmapResource'];
 
-/** The API usage metrics of the account. */
+/** The API usage metrics of the account: `type` and `attributes`. */
 export type ApiUsage = ResourceOf<'getApiUsage', 200>;
+
+/** One request made with an API key. */
+export type ApiRequest = Schemas['ApiRequest'];
+
+/** The arguments of `usage.apiRequests()`. */
+export interface ApiRequestsParams {
+  /** Page to read, from 1. */
+  page?: number;
+  /** From 1 to 100; 25 by default. A larger value is clamped to 100, not rejected. */
+  perPage?: number;
+}
 
 /** Type of a beneficiary account. */
 export type BeneficiaryAccountType = Beneficiary['attributes']['account_type'];
@@ -1282,6 +1346,16 @@ export interface UpdateBeneficiaryParams {
 export interface ListBeneficiariesParams {
   /** `true` only the archived ones, `false` only the active ones; without it, both. */
   withArchived?: boolean;
+  /** Searches the alias, the bank name and the account number. */
+  q?: string;
+  /** Day of registration, `YYYY-MM-DD`, in the time zone of the account. */
+  date?: string;
+  /** SPEI codes of 1 to 5 digits, as a list or comma-separated: only those banks. */
+  banks?: string | readonly string[];
+  /** Page to read, from 1. */
+  page?: number;
+  /** From 1 to 100; 50 by default. A value outside that range is clamped. */
+  perPage?: number;
 }
 
 /** The arguments of `beneficiaries.export()`. */

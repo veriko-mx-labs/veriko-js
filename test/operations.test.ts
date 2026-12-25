@@ -1,5 +1,5 @@
 /**
- * The 75 M2M operations the SDK covers, against the public spec.
+ * The 76 M2M operations the SDK covers, against the public spec.
  *
  * Each case calls a method with all its optional arguments and checks that what
  * reached the server exists in the spec: the method and the path, the query
@@ -198,6 +198,7 @@ const CASES: Case[] = [
         recipientIsBank: true,
         retryPolicy: POLICY,
         clientRef: 'order-4812',
+        sourceValidationId: ID,
         idempotencyKey: 'order-1',
       }),
     without: ['candidate_accounts'],
@@ -218,6 +219,7 @@ const CASES: Case[] = [
         recipientIsBank: true,
         retryPolicy: POLICY,
         clientRef: 'order-4812',
+        sourceValidationId: ID,
         idempotencyKey: 'order-1',
       }),
     without: ['beneficiary_account'],
@@ -239,6 +241,7 @@ const CASES: Case[] = [
         recipientIsBank: true,
         retryPolicy: POLICY,
         clientRef: 'order-4812',
+        sourceValidationId: ID,
         idempotencyKey: 'order-1',
       }),
     without: ['candidate_accounts'],
@@ -391,7 +394,8 @@ const CASES: Case[] = [
   {
     operationId: 'listWebhooks',
     recording: 'webhooks-list',
-    call: (client) => client.webhooks.list(),
+    allQuery: true,
+    call: (client) => client.webhooks.list({ q: 'payments', page: 1, perPage: 50 }),
   },
   {
     operationId: 'updateWebhook',
@@ -517,7 +521,15 @@ const CASES: Case[] = [
     operationId: 'listBeneficiaries',
     recording: 'beneficiaries-list',
     allQuery: true,
-    call: (client) => client.beneficiaries.list({ withArchived: false }),
+    call: (client) =>
+      client.beneficiaries.list({
+        withArchived: false,
+        q: 'Supplier',
+        date: '2026-04-01',
+        banks: ['40012', '40002'],
+        page: 1,
+        perPage: 50,
+      }),
   },
   {
     operationId: 'updateBeneficiary',
@@ -792,13 +804,21 @@ const CASES: Case[] = [
   },
   {
     operationId: 'billingGetSubscription',
-    recording: 'billing-subscription',
-    call: (client) => client.billing.getSubscription(),
+    recording: 'billing-subscription-checkout',
+    allQuery: true,
+    call: (client) => client.billing.getSubscription({ sessionId: 'cs_test_a1B2c3D4' }),
+  },
+  {
+    operationId: 'listApiRequests',
+    recording: 'api-requests',
+    allQuery: true,
+    call: (client) => client.usage.apiRequests({ page: 2, perPage: 10 }),
   },
 ];
 
 /** The full M2M surface derives from the public spec. */
 const SDK_OPERATIONS = [
+  'listApiRequests',
   'validateDirect',
   'validateOcr',
   'listValidations',

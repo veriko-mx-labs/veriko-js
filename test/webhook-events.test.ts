@@ -49,7 +49,7 @@ function describeEvent(event: WebhookEvent): string {
     case 'validation.retry.scheduled':
     case 'validation.retry.resolved':
     case 'validation.retry.exhausted':
-      return `${event.event}:${String(event.data.attributes.status)}`;
+      return `${event.event}:${event.data.attributes.status}`;
     case 'billing.payment_succeeded':
     case 'billing.payment_failed':
     case 'billing.trial_will_end':

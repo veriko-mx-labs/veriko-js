@@ -92,6 +92,19 @@ describe('client.webhooks and client.catalog', () => {
       assert.equal(server.requests.length, 0);
     });
 
+    it('every page of endpoints is read unless one is asked for', async () => {
+      server.enqueue('webhooks-list-page1').enqueue('webhooks-list-page2');
+      server.enqueue('webhooks-list-page2');
+
+      const all = await client.webhooks.list();
+      const second = await client.webhooks.list({ q: 'batches', page: 2 });
+
+      assert.equal(all.length, 2);
+      assert.equal(server.request(1).url, '/v1/webhooks?page=2&per_page=1');
+      assert.equal(server.request(2).url, '/v1/webhooks?q=batches&page=2');
+      assert.equal(second.length, 1);
+    });
+
     it('listing endpoints carries no secrets', async () => {
       server.enqueue('webhooks-list');
 
