@@ -2305,7 +2305,7 @@ export class Usage {
   }
 
   /**
-   * The requests made with an API key, from newest to oldest.
+   * The requests that carry a key, from newest to oldest.
    *
    * `GET /v1/api/requests`. It includes the ones of the test bench, marked in
    * `is_playground`, and the ones that answered with an error. Requests made from the
@@ -2323,7 +2323,7 @@ export class Usage {
   }
 
   /**
-   * Walks the requests made with an API key.
+   * Walks the requests that carry a key.
    *
    * It requests each page when the previous one runs out. `maxPages` bounds the walk, and
    * `page` sets the starting page.

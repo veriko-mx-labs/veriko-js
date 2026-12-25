@@ -1280,7 +1280,7 @@ export type UsageHeatmap = Schemas['UsageHeatmapResource'];
 /** The API usage metrics of the account: `type` and `attributes`. */
 export type ApiUsage = ResourceOf<'getApiUsage', 200>;
 
-/** One request made with an API key. */
+/** One request that carries a key. */
 export type ApiRequest = Schemas['ApiRequest'];
 
 /** The arguments of `usage.apiRequests()`. */
