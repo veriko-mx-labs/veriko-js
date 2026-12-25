@@ -3,6 +3,37 @@
 Formato de [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/);
 versiones según [SemVer](https://semver.org/lang/es/).
 
+## [0.7.0] - 2026-12-25
+
+### Añadido
+
+- `usage.apiRequests()` e `usage.iterApiRequests()`: las peticiones hechas con clave de API
+  (`GET /v1/api/requests`), paginadas. Tipos `ApiRequest` y `ApiRequestsParams`.
+- `beneficiaries.list()` acepta `q`, `banks`, `date`, `page` y `perPage`.
+- `webhooks.list()` acepta `q`, `page` y `perPage`.
+- `validateTransfer()`, `validations.validate()` y `validations.enqueue()` aceptan
+  `sourceValidationId`, que corrige una validación anterior sin subir la imagen otra vez.
+- `billing.getSubscription()` acepta `sessionId`, y la suscripción trae `checkoutSession` y `pause`
+  cuando la API los envía.
+- `AccountValidation` admite `account_type` `bin` y `bank.prefix`.
+
+### Cambiado
+
+- Los tipos generados siguen la versión 1.431.0 del spec público. Incluyen los campos, los códigos de
+  error y las respuestas `503` de mantenimiento nuevos, y `usage.limits()` tipa `rate_limits` con
+  `api`, `login` y `webhooks`.
+
+### Corregido
+
+- `usage.apiUsage()` tipa la respuesta como `type` y `attributes`: los datos se leen en
+  `attributes.requests_today`, `attributes.quota` y los demás campos de `attributes`.
+- `beneficiaries.list()` y `webhooks.list()` devuelven la lista completa cuando la API la reparte en
+  varias páginas.
+
+### Retirado
+
+- `RetryAttempt` ya no tiene `proxy_pool_member`.
+
 ## [0.6.4] - 2026-12-25
 
 ### Cambiado
