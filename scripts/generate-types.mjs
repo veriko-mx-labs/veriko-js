@@ -92,6 +92,13 @@ function dropLegacyNames(document, legacy) {
         if (Array.isArray(node.required) && node.required.length === 0) delete node.required;
       }
     }
+    // An example value can carry both names of a field: only the current one stays.
+    for (const [name, targets] of pairs) {
+      if (name in node && [...targets].some((target) => target in node)) {
+        // eslint-disable-next-line @typescript-eslint/no-dynamic-delete -- the name comes from the map
+        delete node[name];
+      }
+    }
     for (const [key, value] of Object.entries(node)) {
       if (typeof value === 'string' && key !== '$ref') node[key] = rewrite(value, first);
       else if (key === 'legacy_fields' && Array.isArray(value)) {
