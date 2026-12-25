@@ -261,6 +261,7 @@ describe('client.validations', () => {
       server.enqueue('validation-retrying');
 
       const validation = await client.validations.get(VALIDATION_ID);
+      assert.equal(validation.attributes.corrected_to, undefined);
 
       assert.equal(validation.id, VALIDATION_ID);
       assert.equal(validation.etag, 'W/"3-not_found"');

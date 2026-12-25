@@ -27,8 +27,14 @@ type ResourceOf<
   Code extends keyof operations[Op]['responses'],
 > = DataOf<JsonBody<operations[Op]['responses'][Code]>>;
 
-/** JSON:API resource of a SPEI validation, as the API returns it. */
-export type Validation = Schemas['Validation'];
+/**
+ * JSON:API resource of a SPEI validation, as the API returns it.
+ *
+ * `attributes.corrected_to` comes only in the detail and in the recheck.
+ */
+export type Validation = Schemas['Validation'] & {
+  attributes?: { corrected_to?: Schemas['ValidationCorrectionRef'] };
+};
 
 /** Automatic retry policy of a validation. */
 export type RetryPolicy = Schemas['RetryPolicy'];
