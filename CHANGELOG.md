@@ -3,6 +3,13 @@
 Formato de [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/);
 versiones según [SemVer](https://semver.org/lang/es/).
 
+## [0.6.4] - 2026-12-25
+
+### Cambiado
+
+- Las dependencias de desarrollo están al día. El SDK sigue sin dependencias en tiempo de ejecución
+  y su comportamiento no cambia.
+
 ## [0.6.3] - 2026-11-26
 
 ### Añadido
