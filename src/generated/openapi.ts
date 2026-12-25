@@ -4059,24 +4059,6 @@ export interface components {
                     created_at: string | null;
                 };
                 /**
-                 * @description Most recent direct correction of this validation; only in
-                 *     the detail view and when it exists and is not withdrawn.
-                 */
-                corrected_to?: {
-                    /**
-                     * Format: uuid
-                     * @description Identifier of the most recent correction.
-                     * @example 3fa85f64-5717-4562-b3fc-2c963f66afa6
-                     */
-                    id: string;
-                    /**
-                     * Format: date-time
-                     * @description Date and time the correction was created, in ISO 8601 UTC. `null` when not recorded.
-                     * @example 2026-10-01T15:04:05Z
-                     */
-                    created_at: string | null;
-                };
-                /**
                  * @description Visible digits of the beneficiary account when the receipt
                  *     hides it. It only appears with a masked account. The full
                  *     account is never reconstructed here.
@@ -4893,6 +4875,24 @@ export interface components {
                     error: number;
                 };
             };
+        };
+        /**
+         * @description Most recent direct correction of this validation; only in
+         *     the detail view and when it exists and is not withdrawn.
+         */
+        ValidationCorrectionRef: {
+            /**
+             * Format: uuid
+             * @description Identifier of the most recent correction.
+             * @example 3fa85f64-5717-4562-b3fc-2c963f66afa6
+             */
+            id: string;
+            /**
+             * Format: date-time
+             * @description Date and time the correction was created, in ISO 8601 UTC. `null` when not recorded.
+             * @example 2026-10-01T15:04:05Z
+             */
+            created_at: string | null;
         };
         /** @description Automatic retry attempt for a validation. */
         RetryAttempt: {
@@ -10306,6 +10306,7 @@ export interface operations {
                                  * @example false
                                  */
                                 beneficiary_saved?: boolean;
+                                corrected_to?: components["schemas"]["ValidationCorrectionRef"];
                             };
                         };
                     };
@@ -11625,6 +11626,7 @@ export interface operations {
                                  * @example false
                                  */
                                 beneficiary_saved?: boolean;
+                                corrected_to?: components["schemas"]["ValidationCorrectionRef"];
                             };
                         };
                         meta: {
