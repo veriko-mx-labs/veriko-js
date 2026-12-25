@@ -58,6 +58,10 @@ describe('validateTransfer', () => {
 
     assert.equal(validation.attributes.status, 'not_found');
     assert.equal(hasCep(validation), false);
+    assert.deepEqual(
+      validation.attributes.bank_health?.map(({ role, state }) => [role, state]),
+      [['receiver', 'disconnected']],
+    );
   });
 
   it('the returned verdict still delivers the receipt', async () => {

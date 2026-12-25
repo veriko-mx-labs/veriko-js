@@ -15,11 +15,13 @@ versiones según [SemVer](https://semver.org/lang/es/).
   `sourceValidationId`, que corrige una validación anterior sin subir la imagen otra vez.
 - `billing.getSubscription()` acepta `sessionId`, y la suscripción trae `checkoutSession` y `pause`
   cuando la API los envía.
+- El tipo de la validación y el del evento de webhook incluyen `bank_health`: la salud de conexión
+  SPEI de los bancos cuando Banxico no encuentra el pago.
 - `AccountValidation` admite `account_type` `bin` y `bank.prefix`.
 
 ### Cambiado
 
-- Los tipos generados siguen la versión 1.431.0 del spec público. Incluyen los campos, los códigos de
+- Los tipos generados siguen la versión 1.432.0 del spec público. Incluyen los campos, los códigos de
   error y las respuestas `503` de mantenimiento nuevos, y `usage.limits()` tipa `rate_limits` con
   `api`, `login` y `webhooks`.
 

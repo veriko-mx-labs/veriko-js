@@ -3542,6 +3542,90 @@ export interface components {
             /** @description Bank of the detected account. `null` when the receipt does not show it. */
             bank_name: string | null;
         };
+        /**
+         * @description SPEI connection finding for one of the validation's banks, derived from
+         *     the periods published by Banco de México's SPEI® connection monitor
+         *     (monspei). It only appears in `bank_health` when Banxico did not find
+         *     the payment (`not_found`) and there is a finding: at the time of the
+         *     transfer, now, or both. It is a warning: it does not change the CEP
+         *     verdict (`status` or `banxico_status`), billing, or retries, and it does
+         *     not accompany any other result. The state labels are derived from the
+         *     published periods; Banxico does not publish them. It measures the bank's
+         *     SPEI connection, not its app or channels.
+         */
+        BankHealthFinding: {
+            /**
+             * @description The bank's role in the transfer — `sender`: sending bank; `receiver`: receiving bank. If the same bank is both sender and receiver and has a finding, there is one entry per role.
+             * @example receiver
+             * @enum {string}
+             */
+            role: "sender" | "receiver";
+            /**
+             * @description Institution code in the Banxico catalogue (5-digit CLABE prefix).
+             * @example 40012
+             */
+            bank_code: string;
+            /**
+             * @description Institution name as published in the Banxico catalogue.
+             * @example BBVA MEXICO
+             */
+            bank_name: string;
+            /**
+             * @description Main finding state: the one at the time of the transfer (`operation.state`) when there was one, otherwise the current one (`current.state`). Values — `disconnected`: no SPEI connection; `coas`: on semi-automatic contingency (COAS), which is not real time; `intermittent`: repeated gaps in the surrounding hours; `recent_outage`: a recent outage already resolved.
+             * @example disconnected
+             * @enum {string}
+             */
+            state: "disconnected" | "coas" | "intermittent" | "recent_outage";
+            /** @description How the bank's connection stood at the time of the transfer, according to the stored period history. This is the main reading: it explains why a transfer may have been delayed or not found even if the bank is connected again today. */
+            operation: {
+                /**
+                 * @description State at the time of the transfer — `disconnected`: no SPEI connection; `coas`: on semi-automatic contingency (COAS), which is not real time; `intermittent`: repeated gaps in the surrounding hours; `recent_outage`: a recent outage already resolved; `connected`: connected at that moment; `unknown`: no data to assert it, so it does not claim the bank is connected.
+                 * @example disconnected
+                 * @enum {string}
+                 */
+                state: "disconnected" | "coas" | "intermittent" | "recent_outage" | "connected" | "unknown";
+                /**
+                 * @description Start of the finding covering the time of the transfer (start of the gap or contingency), in UTC. `null` when there was no finding at that moment or the start is unknown.
+                 * @example 2026-04-11T14:20:00Z
+                 */
+                since: components["schemas"]["TimestampUTC"] | null;
+                /**
+                 * @description End of that finding, in UTC, once resolved. `null` when it was still in effect when checked, when there was no finding at the time of the transfer, or when the end is unknown.
+                 * @example 2026-04-11T15:05:00Z
+                 */
+                until: components["schemas"]["TimestampUTC"] | null;
+            };
+            /** @description How the bank's connection stands now, when the validation is processed, with the latest fresh monitor data. */
+            current: {
+                /**
+                 * @description Current state — `disconnected`: no SPEI connection; `coas`: on semi-automatic contingency (COAS), which is not real time; `intermittent`: repeated gaps in the surrounding hours; `recent_outage`: a recent outage already resolved; `connected`: connected at that moment; `unknown`: no data to assert it, so it does not claim the bank is connected.
+                 * @example connected
+                 * @enum {string}
+                 */
+                state: "disconnected" | "coas" | "intermittent" | "recent_outage" | "connected" | "unknown";
+                /**
+                 * @description Since when the current finding applies, in UTC. `null` when there is no current finding or the start is unknown.
+                 * @example null
+                 */
+                since: components["schemas"]["TimestampUTC"] | null;
+            };
+            /**
+             * @description Start of the main finding (`state`): `operation.since` when the finding is the one at the time of the transfer and `current.since` when it is the current one. `null` when the start is unknown.
+             * @example 2026-04-11T14:20:00Z
+             */
+            since: components["schemas"]["TimestampUTC"] | null;
+            /**
+             * @description Last successful monitor ingest used to read the current state, in UTC. `null` when the finding comes only from history and there is no successful ingest yet to check the current state against.
+             * @example 2026-04-11T15:28:00Z
+             */
+            verified_at: components["schemas"]["TimestampUTC"] | null;
+            /**
+             * Format: uri
+             * @description Source attribution for the connection periods: the public page of Banco de México's SPEI® connection monitor.
+             * @example https://www.banxico.org.mx/monspei/
+             */
+            source_url: string;
+        };
         /** @description Stable code for a validation failure. The list is not closed: an unexpected failure carries `internal_error` and other failures may carry the code of their cause: an unknown value is equivalent to a generic failure. */
         ValidationErrorCode: string | ("network" | "captcha" | "max_retries_exceeded" | "ttl_expired" | "preflight_failed" | "rate_limit_exhausted" | "dispatch_failed" | "bank_code_unresolvable_for_phone" | "intra_bank_no_cep" | "not_found_identity" | "not_found_account" | "not_found_amount" | "not_found_account_and_amount" | "not_found_account_or_amount" | "tracking_key_truncated" | "other_account_exists" | "account_unresolvable" | "account_ambiguous" | "masked_account_unresolvable" | "banxico_error" | "ocr_error" | "validation_failed" | "internal_error");
         /** @description Complete retry cycle state, with the configured policy and its progress. */
@@ -4096,6 +4180,41 @@ export interface components {
                  * @example true
                  */
                 account_cross_checked?: boolean;
+                /**
+                 * @description SPEI connection health of the transfer's banks. Additive and
+                 *     only when Banxico did not find the payment (`not_found`) and
+                 *     there is a finding — at the time of the transfer, now, or
+                 *     both —: with no finding the attribute does not appear, it is
+                 *     never empty or `null`, and its absence does not claim the
+                 *     banks are connected. One entry per role
+                 *     (`sender`/`receiver`) with a finding; the main state is the
+                 *     one at the time of the transfer and `current` says how the
+                 *     bank stands now. The same warning is included as text in
+                 *     `normalization_warnings`. It does not change the CEP
+                 *     verdict. In the validation list only the text travels; the
+                 *     structured attribute goes in the detail and in webhooks.
+                 * @example [
+                 *       {
+                 *         "role": "receiver",
+                 *         "bank_code": "40012",
+                 *         "bank_name": "BBVA MEXICO",
+                 *         "state": "disconnected",
+                 *         "operation": {
+                 *           "state": "disconnected",
+                 *           "since": "2026-04-11T14:20:00Z",
+                 *           "until": "2026-04-11T15:05:00Z"
+                 *         },
+                 *         "current": {
+                 *           "state": "connected",
+                 *           "since": null
+                 *         },
+                 *         "since": "2026-04-11T14:20:00Z",
+                 *         "verified_at": "2026-04-11T15:28:00Z",
+                 *         "source_url": "https://www.banxico.org.mx/monspei/"
+                 *       }
+                 *     ]
+                 */
+                bank_health?: components["schemas"]["BankHealthFinding"][];
                 /** @description `true` when the beneficiary account arrived masked in the receipt. Omitted otherwise. */
                 is_masked?: boolean;
                 /**
@@ -4653,7 +4772,7 @@ export interface components {
                  * @example orden-4812
                  */
                 client_ref?: string;
-                /** @description Normalization warnings present, without duplicates; they can explain an unexpected `not_found`. It only appears when there are any. When a warning mentions an account, it shows only its last 4 digits. */
+                /** @description Normalization warnings present, without duplicates; they can explain an unexpected `not_found`. It only appears when there are any. When a warning mentions an account, it shows only its last 4 digits. Here the bank connection health warning travels only as text: the structured `bank_health` attribute goes in the detail and in webhooks, not in the list. */
                 normalization_warnings?: string[];
             };
         };
@@ -8161,8 +8280,32 @@ export interface components {
              * @example Banxico no respondió tras tres intentos.
              */
             error_message?: string;
-            /** @description Warnings generated during processing, without duplicates. It only appears when there is at least one. An account mentioned is shown with only its last 4 digits. */
+            /** @description Warnings generated during processing, without duplicates. It only appears when there is at least one. An account mentioned is shown with only its last 4 digits. It includes the bank connection health warning when `bank_health` carries a finding. */
             normalization_warnings?: string[];
+            /**
+             * @description SPEI connection health of the transfer's banks, the same as in the detail (`GET /v1/validations/{id}`). It only travels when Banxico did not find the payment (`not_found`) and there is a finding — at the time of the transfer, now, or both —; with no finding it is not sent, and its absence does not claim the banks are connected. It does not change the CEP verdict: it explains the `not_found` and helps decide whether waiting and retrying is worthwhile.
+             * @example [
+             *       {
+             *         "role": "receiver",
+             *         "bank_code": "40012",
+             *         "bank_name": "BBVA MEXICO",
+             *         "state": "disconnected",
+             *         "operation": {
+             *           "state": "disconnected",
+             *           "since": "2026-04-11T14:20:00Z",
+             *           "until": "2026-04-11T15:05:00Z"
+             *         },
+             *         "current": {
+             *           "state": "connected",
+             *           "since": null
+             *         },
+             *         "since": "2026-04-11T14:20:00Z",
+             *         "verified_at": "2026-04-11T15:28:00Z",
+             *         "source_url": "https://www.banxico.org.mx/monspei/"
+             *       }
+             *     ]
+             */
+            bank_health?: components["schemas"]["BankHealthFinding"][];
             /**
              * @description Reference sent when the validation was created, without surrounding whitespace. It only appears when the request included it. It must not contain personal data.
              * @example orden-4812

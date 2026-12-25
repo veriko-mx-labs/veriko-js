@@ -320,6 +320,12 @@ Banxico:
 
 Con `tracking_key_truncated`, vuelve a validar con la clave de rastreo completa.
 
+`attributes.bank_health` acompaña a un `not_found` cuando alguno de los bancos tiene un hallazgo en su
+conexión con el SPEI, a la hora de la operación o ahora. Cada hallazgo trae `role` (`sender` o
+`receiver`), `bank_name`, `state` (`disconnected`, `coas`, `intermittent` o `recent_outage`) y las
+lecturas `operation` y `current`. Es un aviso y no cambia el veredicto. Está ausente cuando no hay
+hallazgo, lo que no afirma que los bancos estén conectados.
+
 ### Varias cuentas candidatas
 
 `candidateAccounts` lleva desde 2 cuentas hasta el máximo de la plataforma (3 de forma
