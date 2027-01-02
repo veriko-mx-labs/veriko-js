@@ -1398,7 +1398,7 @@ export interface paths {
          *     the cut response body. `endpoint_url` is not here: that column only
          *     appears on `GET /v1/webhooks/deliveries`.
          *
-         *     With no records, `total_pages` is `0`. Deliveries are kept for 90 days.
+         *     With no records, `total_pages` is `0`. Deliveries are kept for 6 months.
          */
         get: operations["listWebhookDeliveries"];
         put?: never;
@@ -1485,7 +1485,7 @@ export interface paths {
         /**
          * List deliveries across all endpoints
          * @description Returns the deliveries of every webhook endpoint in the active
-         *     organization, newest first. Deliveries are kept for 90 days.
+         *     organization, newest first. Deliveries are kept for 6 months.
          *
          *     It takes a text search (`q`) and filters by endpoint, status, event,
          *     validation, HTTP code, dates, attempt and response time. An invalid
@@ -3451,7 +3451,7 @@ export interface components {
              * @description Accounts among which the receiving one is, instead of
              *     `beneficiary_account`; together they respond `422` with
              *     `account_and_candidates_mutually_exclusive`. From 2 up to
-             *     the current maximum (3 by default, never over 10; an excess
+             *     the current maximum (5 by default, never over 10; an excess
              *     reports `meta.max`): CLABE, card, or DiMo phone, no repeats.
              *
              *     It costs a single quota unit; the winner travels in full in
@@ -3625,6 +3625,77 @@ export interface components {
              * @example https://www.banxico.org.mx/monspei/
              */
             source_url: string;
+        };
+        /**
+         * @description Legal SPEI posting deadline for the transfer: how long the credit may
+         *     take to appear in the beneficiary account, by amount classification
+         *     and receiver type. It is a legal ceiling ("by"), not a promise: the
+         *     credit may appear earlier and `deadline_at` is not the time it will
+         *     post. It is computed when the verdict settles and kept as a snapshot:
+         *     tomorrow's threshold lever or UDI value does not rewrite what was
+         *     declared. It does not change the CEP verdict or the payment status:
+         *     a transfer settled in SPEI may still not show until this deadline.
+         */
+        PostingDeadline: {
+            /**
+             * @description `true` when the amount does not exceed the low-value threshold (`threshold_mxn`); `false` when it does. `null` when it could not be classified: unreliable amount (`basis: amount_unknown`) or UDI value unavailable (`basis: udi_unavailable`).
+             * @example true
+             */
+            low_value: boolean | null;
+            /**
+             * @description Low-value threshold in UDIs in effect when the verdict settled (panel lever; 1,500 by default). The amount is expressed against this threshold, not against a fixed peso figure.
+             * @example 1500
+             */
+            threshold_udis: number;
+            /**
+             * @description Peso equivalent of the threshold: `threshold_udis` times the UDI value on January 1 of the operation year. `null` when that UDI value is unavailable.
+             * @example 13543.2
+             */
+            threshold_mxn: number | null;
+            /**
+             * @description UDI value in pesos on January 1 of the operation year, fixed all year for this classification. `null` when unavailable.
+             * @example 9.028803
+             */
+            udi_value: number | null;
+            /**
+             * Format: date
+             * @description Date of the UDI value used, January 1 of the payment year. `null` when unavailable.
+             * @example 2027-01-01
+             */
+            udi_date: string | null;
+            /**
+             * @description SPEI code of the receiving institution used for the classification. `null` when no receiver was resolved.
+             * @example 40012
+             */
+            receiver_code: string | null;
+            /**
+             * @description Receiver type by code prefix — `bank`: multiple banking (`40xxx`), with a 5-second deadline at low value; `non_bank`: other known receivers (`90xxx`, `37xxx`), always on the large deadline; `unknown`: no code or unrecognized prefix, treated on the large deadline.
+             * @example bank
+             * @enum {string}
+             */
+            receiver_kind: "bank" | "non_bank" | "unknown";
+            /**
+             * @description Reference instant the deadline runs from, in UTC. It comes from the official hierarchy (`reference_source`); it is never the time the validation was requested. `null` without a reliable time.
+             * @example 2027-01-02T05:30:00Z
+             */
+            reference_at: components["schemas"]["TimestampUTC"] | null;
+            /**
+             * @description Where `reference_at` came from — `banxico_processed`: Banxico's official processing time; `banxico_received`: Banxico's official receipt time; `cep`: the CEP operation date and time; `ocr`: the receipt date and time with a reliable reading. `null` without a reliable time.
+             * @example cep
+             * @enum {string|null}
+             */
+            reference_source: "banxico_processed" | "banxico_received" | "cep" | "ocr" | null;
+            /**
+             * @description Posting deadline expiry, in UTC: the credit may appear up to this instant. Bank at low value: 5 seconds from `reference_at` at any hour. Large deadline: 30 seconds inside business hours (business day 06:00–18:00 central time) and 06:00 on the next business day outside them. `null` when no deadline is declared; `basis` says why.
+             * @example 2027-01-04T12:00:00Z
+             */
+            deadline_at: components["schemas"]["TimestampUTC"] | null;
+            /**
+             * @description Which rule produced the result — `low_value_bank`: bank and low value, 5-second deadline; `high_value_bank`: bank and high amount, large deadline; `non_bank_receiver`: non-bank or unknown receiver, large deadline regardless of amount; `near_threshold`: amount within ±2% of the threshold, large deadline out of caution even if classified low value; `amount_unknown`: unreliable amount, no classification or deadline; `udi_unavailable`: no January 1 UDI value and a bank receiver, no classification or deadline; `time_unknown`: classified, but no reliable time means no deadline; `calendar_uncovered`: the non-business-day calendar does not cover the year, no deadline.
+             * @example low_value_bank
+             * @enum {string}
+             */
+            basis: "low_value_bank" | "high_value_bank" | "non_bank_receiver" | "near_threshold" | "amount_unknown" | "udi_unavailable" | "time_unknown" | "calendar_uncovered";
         };
         /** @description Stable code for a validation failure. The list is not closed: an unexpected failure carries `internal_error` and other failures may carry the code of their cause: an unknown value is equivalent to a generic failure. */
         ValidationErrorCode: string | ("network" | "captcha" | "max_retries_exceeded" | "ttl_expired" | "preflight_failed" | "rate_limit_exhausted" | "dispatch_failed" | "bank_code_unresolvable_for_phone" | "intra_bank_no_cep" | "not_found_identity" | "not_found_account" | "not_found_amount" | "not_found_account_and_amount" | "not_found_account_or_amount" | "tracking_key_truncated" | "other_account_exists" | "account_unresolvable" | "account_ambiguous" | "masked_account_unresolvable" | "banxico_error" | "ocr_error" | "validation_failed" | "internal_error");
@@ -4016,7 +4087,8 @@ export interface components {
                 normalization_warnings?: string[];
                 /**
                  * @description Earlier validation from the same organization that confirmed
-                 *     the same tracking key; it only appears when a `valid` or
+                 *     the same tracking key, whether from the receipt or
+                 *     confirmed by the CEP; it only appears when a `valid` or
                  *     `returned` one exists. It helps avoid releasing two orders
                  *     for one payment, but does not confirm that the amount or the
                  *     account match.
@@ -4087,6 +4159,10 @@ export interface components {
                  *     The sent account prevails and is the one queried; it carries
                  *     only the last 4 digits of each. It does not change the
                  *     verdict.
+                 *
+                 *     Between a card and a CLABE it only appears when the
+                 *     receipt shows the complete account and its bank, and that
+                 *     bank is not the one of the sent account.
                  */
                 account_conflict?: {
                     /**
@@ -4101,13 +4177,23 @@ export interface components {
                     read_last4: string;
                 };
                 /**
+                 * @description Result of comparing the sender account on the receipt with the
+                 *     one in the CEP. It only appears on receipt validations, or
+                 *     their corrections, that are `valid` or `returned` when it does
+                 *     not match (`mismatch`). It does not change the verdict.
+                 * @example mismatch
+                 * @enum {string}
+                 */
+                sender_account_check?: "mismatch";
+                /**
                  * @description Fields the receipt shows cut off with an ellipsis; only on
                  *     `ocr` validations with at least one. The value never carries
                  *     the ellipsis: it is `null` when the cut is in the middle or
                  *     affects the amount, date, or time.
                  *
-                 *     A cut-off key is not queried (`tracking_key_truncated` with
-                 *     no reference) and a cut-off reference is discarded.
+                 *     A cut-off key is not queried: with no reference, the
+                 *     validation ends in `failed` with `tracking_key_truncated` in
+                 *     `field_errors`. A cut-off reference is discarded.
                  */
                 truncated_fields?: {
                     /**
@@ -4197,6 +4283,30 @@ export interface components {
                  *     ]
                  */
                 bank_health?: components["schemas"]["BankHealthFinding"][];
+                /**
+                 * @description Legal SPEI posting deadline for the transfer, computed when
+                 *     the verdict settled. Additive: it only appears once the
+                 *     validation has settled a verdict with the field active; it
+                 *     does not appear on earlier validations. It is a ceiling
+                 *     ("by"), not the time it will post, and it does not change
+                 *     the verdict: a settled transfer may still not show until
+                 *     `deadline_at`. It does not travel in the validation list;
+                 *     it goes in the detail and in `validation.*` webhooks.
+                 * @example {
+                 *       "low_value": true,
+                 *       "threshold_udis": 1500,
+                 *       "threshold_mxn": 13543.2,
+                 *       "udi_value": 9.028803,
+                 *       "udi_date": "2027-01-01",
+                 *       "receiver_code": "40012",
+                 *       "receiver_kind": "bank",
+                 *       "reference_at": "2027-01-02T05:30:00Z",
+                 *       "reference_source": "cep",
+                 *       "deadline_at": "2027-01-02T05:30:05Z",
+                 *       "basis": "low_value_bank"
+                 *     }
+                 */
+                posting_deadline?: components["schemas"]["PostingDeadline"];
                 /** @description `true` when the beneficiary account arrived masked in the receipt. Omitted otherwise. */
                 is_masked?: boolean;
                 /**
@@ -4205,7 +4315,7 @@ export interface components {
                  *     empty when the CEP does not carry the data.
                  */
                 banxico_result?: {
-                    /** @description Official payment status the last time it was queried. It only appears when Banxico reported it; its absence does not mean that the payment is settled. */
+                    /** @description Official payment status the last time it was queried. It only appears when Banxico reported it; its absence does not mean that the payment is settled. In a `cep_unavailable` validation, `settled=true` means that the payment is settled and only its receipt is missing. */
                     _payment_status?: {
                         /**
                          * @description Status code — `liquidado`: Settled; `en_proceso`: In progress; `cancelado`: Canceled;
@@ -4252,11 +4362,12 @@ export interface components {
                         /**
                          * @description Reason for the date change — `clave_embedded_date`: Another date in the tracking key;
                          *     `cutoff_18h`: Close to the 18:00 cutoff; `dia_operacion`: Operation date on the receipt;
-                         *     `future_date`: Next business day on the receipt; `date_retry`: Date not usable or with no payment.
+                         *     `future_date`: Next business day on the receipt; `date_retry`: Date not usable or with no payment;
+                         *     `reference_date`: Date written in the numeric reference.
                          * @example cutoff_18h
                          * @enum {string}
                          */
-                        reason: "clave_embedded_date" | "cutoff_18h" | "dia_operacion" | "future_date" | "date_retry";
+                        reason: "clave_embedded_date" | "cutoff_18h" | "dia_operacion" | "future_date" | "date_retry" | "reference_date";
                     };
                     /**
                      * @description SPEI business day of the operation according to the CEP (`YYYY-MM-DD`), in Mexico central time. It can differ from the send date: from 18:00 on, on a weekend, or on a non-business day it operates on the next business day.
@@ -4333,10 +4444,10 @@ export interface components {
                  *     After `not_found` it can point to identity, account, or
                  *     amount without changing the verdict or proving payment.
                  *
-                 *     `tracking_key_truncated` and `other_account_exists` do not
-                 *     come from diagnosis: with the first, Banxico is not queried
-                 *     and there are no retries, and with the second, the other
-                 *     account is not disclosed.
+                 *     `other_account_exists` does not come from diagnosis and does
+                 *     not disclose the other account. `tracking_key_truncated` only
+                 *     appears here on old validations; it now arrives in
+                 *     `field_errors`.
                  */
                 error_code?: components["schemas"]["ValidationErrorCode"];
                 /**
@@ -4534,7 +4645,7 @@ export interface components {
              * @description Accounts among which the receiving one is, instead of
              *     `beneficiary_account`; together they respond `422` with
              *     `account_and_candidates_mutually_exclusive`. From 2 up to
-             *     the current maximum (3 by default, never over 10; an excess
+             *     the current maximum (5 by default, never over 10; an excess
              *     reports `meta.max`): CLABE, card, or DiMo phone, no repeats.
              *
              *     It takes priority over the account read. It costs a single quota unit; the winner
@@ -6150,6 +6261,11 @@ export interface components {
                      * @example true
                      */
                     renews: boolean;
+                    /**
+                     * @description `true` when the subscription has an unpaid charge (`past_due`): `limit` is `0` and validating returns `402 payment_pending` until it is paid.
+                     * @example false
+                     */
+                    payment_pending: boolean;
                 };
                 /** @description The account's `15` most recent API key requests, newest first. It includes Playground and error responses. */
                 recent_requests: components["schemas"]["ApiRequest"][];
@@ -6413,8 +6529,8 @@ export interface components {
             source: "stripe" | "admin_granted" | "system_default";
             /**
              * @description Subscription lifecycle state — `active`: Active; `trialing`: In a
-             *     trial period; `past_due`: Payment overdue with access still
-             *     enabled.
+             *     trial period; `past_due`: Payment overdue with no quota until
+             *     paid.
              *
              *     `canceled`: Ended; `unpaid`: Failed payments with no access;
              *     `incomplete`: First payment pending; `incomplete_expired`: First
@@ -6820,7 +6936,7 @@ export interface components {
              */
             error: string | null;
         };
-        /** @description JSON:API resource for a webhook delivery, with receiver, attempt, response, and status. Deliveries are kept for 90 days. */
+        /** @description JSON:API resource for a webhook delivery, with receiver, attempt, response, and status. Deliveries are kept for 6 months. */
         WebhookDelivery: components["schemas"]["JsonApiResourceBase"] & {
             /**
              * @description JSON:API resource type. Always `webhook_delivery`.
@@ -7161,6 +7277,11 @@ export interface components {
              * @example true
              */
             renews: boolean;
+            /**
+             * @description `true` when the subscription has an unpaid charge (`past_due`): `limit` is `0` and validating returns `402 payment_pending` until it is paid.
+             * @example false
+             */
+            payment_pending: boolean;
             /**
              * @description The plan's billing model — `free`: No charge; `tiered`: Fixed quota per cycle; `metered`: Usage-based billing; `hybrid`: Included validations and metered overage up to `limit`.
              * @example hybrid
@@ -8053,7 +8174,7 @@ export interface components {
             /** @description Data of the active subscription. */
             attributes: components["schemas"]["BillingSubscriptionAttributes"] & {
                 /**
-                 * @description Active subscription state — `active`: Active; `trialing`: In a trial period; `past_due`: Payment overdue with access still enabled.
+                 * @description Active subscription state — `active`: Active; `trialing`: In a trial period; `past_due`: Payment overdue with no quota until paid.
                  * @enum {string}
                  */
                 status?: "active" | "trialing" | "past_due";
@@ -8136,6 +8257,11 @@ export interface components {
              * @example true
              */
             renews: boolean;
+            /**
+             * @description `true` when the subscription has an unpaid charge (`past_due`): `limit` is `0` and validating returns `402 payment_pending` until it is paid.
+             * @example false
+             */
+            payment_pending: boolean;
         };
         /** @description Active subscription and quota summary for the account. */
         BillingSubscriptionResponse: components["schemas"]["SuccessEnvelope"] & {
@@ -8307,6 +8433,23 @@ export interface components {
              */
             bank_health?: components["schemas"]["BankHealthFinding"][];
             /**
+             * @description Legal SPEI posting deadline for the transfer, the same as in the detail (`GET /v1/validations/{id}`). It travels in every `validation.*` event once the validation has settled a verdict with the field active; without a snapshot it is not sent. It is a ceiling ("by"), not the time it will post: it says how long to wait for the credit before treating it as a problem.
+             * @example {
+             *       "low_value": false,
+             *       "threshold_udis": 1500,
+             *       "threshold_mxn": 13543.2,
+             *       "udi_value": 9.028803,
+             *       "udi_date": "2027-01-01",
+             *       "receiver_code": "40012",
+             *       "receiver_kind": "bank",
+             *       "reference_at": "2027-01-02T05:30:00Z",
+             *       "reference_source": "cep",
+             *       "deadline_at": "2027-01-04T12:00:00Z",
+             *       "basis": "high_value_bank"
+             *     }
+             */
+            posting_deadline?: components["schemas"]["PostingDeadline"];
+            /**
              * @description Reference sent when the validation was created, without surrounding whitespace. It only appears when the request included it. It must not contain personal data.
              * @example orden-4812
              */
@@ -8335,7 +8478,7 @@ export interface components {
              * @example true
              */
             account_cross_checked?: boolean;
-            /** @description Earlier `valid` or `returned` validation from the same organization with the same tracking key. It helps avoid releasing two orders for one payment, but does not confirm that the amount or the account match. It only appears when one exists. */
+            /** @description Earlier `valid` or `returned` validation from the same organization with the same tracking key, whether from the receipt or confirmed by the CEP. It helps avoid releasing two orders for one payment, but does not confirm that the amount or the account match. It only appears when one exists. */
             duplicate_of?: {
                 /**
                  * Format: uuid
@@ -8349,6 +8492,12 @@ export interface components {
                  */
                 created_at: components["schemas"]["TimestampUTC"] | null;
             };
+            /**
+             * @description Result of comparing the sender account on the receipt with the one in the CEP. It only appears on receipt validations, or their corrections, that are `valid` or `returned` when it does not match (`mismatch`). It does not change the verdict.
+             * @example mismatch
+             * @enum {string}
+             */
+            sender_account_check?: "mismatch";
             /** @description Earlier validation that this one corrects, when it was sent with `source_validation_id`. Without a correction, it is not sent. */
             corrected_from?: {
                 /**
@@ -9318,7 +9467,7 @@ export interface components {
          *     `401` or `403`. A key created by another person in the organization
          *     responds `422` `idempotency_key_reused`.
          *
-         *     `5xx`, `429`, `428`, `412`, `408`, `401` and `403` responses are not
+         *     `5xx`, `429`, `428`, `412`, `408`, `401`, `402` and `403` responses are not
          *     stored: the retry is processed for real, so after a `412` or a `428` you
          *     can fix `If-Match` and retry with the same key. The other `4xx` responses
          *     from the operation (`400`, `404`, `409`, `422`, among others) are stored
@@ -9483,7 +9632,7 @@ export interface operations {
                  *     `401` or `403`. A key created by another person in the organization
                  *     responds `422` `idempotency_key_reused`.
                  *
-                 *     `5xx`, `429`, `428`, `412`, `408`, `401` and `403` responses are not
+                 *     `5xx`, `429`, `428`, `412`, `408`, `401`, `402` and `403` responses are not
                  *     stored: the retry is processed for real, so after a `412` or a `428` you
                  *     can fix `If-Match` and retry with the same key. The other `4xx` responses
                  *     from the operation (`400`, `404`, `409`, `422`, among others) are stored
@@ -9543,6 +9692,15 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
+            /** @description `payment_pending`: the subscription has an unpaid charge and there are no validations until it is paid. It carries no `Retry-After`: retrying does not fix it. */
+            402: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             403: components["responses"]["Forbidden"];
             /**
              * @description The validation in `source_validation_id` does not exist, was withdrawn from the history, or is foreign to the active organization (`not_found`). Nothing is created and no quota is consumed.
@@ -9675,7 +9833,7 @@ export interface operations {
                  *     `401` or `403`. A key created by another person in the organization
                  *     responds `422` `idempotency_key_reused`.
                  *
-                 *     `5xx`, `429`, `428`, `412`, `408`, `401` and `403` responses are not
+                 *     `5xx`, `429`, `428`, `412`, `408`, `401`, `402` and `403` responses are not
                  *     stored: the retry is processed for real, so after a `412` or a `428` you
                  *     can fix `If-Match` and retry with the same key. The other `4xx` responses
                  *     from the operation (`400`, `404`, `409`, `422`, among others) are stored
@@ -9735,6 +9893,15 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
+            /** @description `payment_pending`: the subscription has an unpaid charge and there are no validations until it is paid. It carries no `Retry-After`: retrying does not fix it. */
+            402: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             403: components["responses"]["Forbidden"];
             409: components["responses"]["IdempotencyKeyInProgress"];
             413: components["responses"]["PayloadTooLarge"];
@@ -9783,7 +9950,7 @@ export interface operations {
                     };
                 };
             };
-            /** @description Failure querying Banxico (`banxico_error`) or processing the receipt with OCR (`ocr_error`). It carries `meta.validation_id`. */
+            /** @description Failure querying Banxico (`banxico_error`) or processing the receipt with OCR (`ocr_error`). `ocr_served_pending` indicates an already answered reading pending confirmation; do not submit it again. It carries `meta.validation_id`. */
             502: {
                 headers: {
                     [name: string]: unknown;
@@ -10730,7 +10897,7 @@ export interface operations {
                  *     `401` or `403`. A key created by another person in the organization
                  *     responds `422` `idempotency_key_reused`.
                  *
-                 *     `5xx`, `429`, `428`, `412`, `408`, `401` and `403` responses are not
+                 *     `5xx`, `429`, `428`, `412`, `408`, `401`, `402` and `403` responses are not
                  *     stored: the retry is processed for real, so after a `412` or a `428` you
                  *     can fix `If-Match` and retry with the same key. The other `4xx` responses
                  *     from the operation (`400`, `404`, `409`, `422`, among others) are stored
@@ -11216,7 +11383,7 @@ export interface operations {
                  *     `401` or `403`. A key created by another person in the organization
                  *     responds `422` `idempotency_key_reused`.
                  *
-                 *     `5xx`, `429`, `428`, `412`, `408`, `401` and `403` responses are not
+                 *     `5xx`, `429`, `428`, `412`, `408`, `401`, `402` and `403` responses are not
                  *     stored: the retry is processed for real, so after a `412` or a `428` you
                  *     can fix `If-Match` and retry with the same key. The other `4xx` responses
                  *     from the operation (`400`, `404`, `409`, `422`, among others) are stored
@@ -11401,7 +11568,7 @@ export interface operations {
                  *     `401` or `403`. A key created by another person in the organization
                  *     responds `422` `idempotency_key_reused`.
                  *
-                 *     `5xx`, `429`, `428`, `412`, `408`, `401` and `403` responses are not
+                 *     `5xx`, `429`, `428`, `412`, `408`, `401`, `402` and `403` responses are not
                  *     stored: the retry is processed for real, so after a `412` or a `428` you
                  *     can fix `If-Match` and retry with the same key. The other `4xx` responses
                  *     from the operation (`400`, `404`, `409`, `422`, among others) are stored
@@ -13806,7 +13973,7 @@ export interface operations {
                  *     `401` or `403`. A key created by another person in the organization
                  *     responds `422` `idempotency_key_reused`.
                  *
-                 *     `5xx`, `429`, `428`, `412`, `408`, `401` and `403` responses are not
+                 *     `5xx`, `429`, `428`, `412`, `408`, `401`, `402` and `403` responses are not
                  *     stored: the retry is processed for real, so after a `412` or a `428` you
                  *     can fix `If-Match` and retry with the same key. The other `4xx` responses
                  *     from the operation (`400`, `404`, `409`, `422`, among others) are stored
@@ -16193,7 +16360,7 @@ export interface operations {
                  *     `401` or `403`. A key created by another person in the organization
                  *     responds `422` `idempotency_key_reused`.
                  *
-                 *     `5xx`, `429`, `428`, `412`, `408`, `401` and `403` responses are not
+                 *     `5xx`, `429`, `428`, `412`, `408`, `401`, `402` and `403` responses are not
                  *     stored: the retry is processed for real, so after a `412` or a `428` you
                  *     can fix `If-Match` and retry with the same key. The other `4xx` responses
                  *     from the operation (`400`, `404`, `409`, `422`, among others) are stored
